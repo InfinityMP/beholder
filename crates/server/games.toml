@@ -38,3 +38,4 @@ version = "exact"          # the netcode build id: lockstep needs identical buil
 [game.meta]
 mode = "string"
 level = "string"
+lan = "string"            # the host's LAN advert key (8 hex digits): guests merge the LAN and online rows
