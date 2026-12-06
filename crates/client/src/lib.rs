@@ -473,15 +473,17 @@ pub unsafe extern "C" fn bh_poll_event(out: *mut BhEvent) -> c_int {
             o.kind = BH_EV_HOST_ERROR;
             put(&mut o.text, &e);
         }
-        Event::PeerIncoming { addr, key, name } => {
+        Event::PeerIncoming { addr, key, name, relay } => {
             o.kind = BH_EV_PEER_INCOMING;
             o.addr = SockaddrIn::from_v4(addr);
+            put(&mut o.text, if relay { "relay" } else { "direct" });
             put(&mut o.key, &key);
             put(&mut o.name, &name);
         }
-        Event::JoinReady { addr } => {
+        Event::JoinReady { addr, relay } => {
             o.kind = BH_EV_JOIN_READY;
             o.addr = SockaddrIn::from_v4(addr);
+            put(&mut o.text, if relay { "relay" } else { "direct" });
         }
         Event::JoinFailed(e) => {
             o.kind = BH_EV_JOIN_FAILED;

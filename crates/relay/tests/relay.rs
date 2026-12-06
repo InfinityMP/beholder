@@ -96,13 +96,16 @@ async fn symmetric_players_meet_through_the_relay() {
         pump(&mut joiner, &js, now);
         while let Some(ev) = joiner.next_event() {
             match ev {
-                Event::JoinReady { addr } => ready = Some(addr),
+                Event::JoinReady { addr, relay } => {
+                    assert!(relay);
+                    ready = Some(addr)
+                }
                 Event::JoinFailed(e) => panic!("join failed: {e}"),
                 _ => {}
             }
         }
         while let Some(ev) = host.next_event() {
-            if let Event::PeerIncoming { addr, key, name } = ev {
+            if let Event::PeerIncoming { addr, key, name, relay: true } = ev {
                 assert_eq!((key.as_str(), name.as_str()), ("K", "Natalya"));
                 incoming = Some(addr);
             }

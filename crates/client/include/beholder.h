@@ -25,8 +25,8 @@ extern "C" {
 enum {
     BH_EV_HOSTING = 1,       /* text = room id, name = NAT type ("open"/"restricted"/"symmetric"/"unknown") */
     BH_EV_HOST_ERROR = 2,    /* text = reason (announce failed, no STUN answer...) — keeps retrying */
-    BH_EV_PEER_INCOMING = 3, /* addr = the joiner's address (its HELLO will come from there; a relay port if it came through the relay), key = its install key id, name = its player name. Can come twice for one joiner: direct, then relay */
-    BH_EV_JOIN_READY = 4,    /* addr = the host's address that answered, or the relay port standing in for it: use exactly this one */
+    BH_EV_PEER_INCOMING = 3, /* addr = the joiner's address (its HELLO will come from there; a relay port if it came through the relay), key = its install key id, name = its player name. Can come twice for one joiner: direct, then relay. text = "direct" or "relay" */
+    BH_EV_JOIN_READY = 4,    /* addr = the host's address that answered, or the relay port standing in for it: use exactly this one. text = "direct" or "relay" (relayed links add a round trip through the relay: raise input delay) */
     BH_EV_JOIN_FAILED = 5,   /* text = reason (INCOMPATIBLE (host runs x), ROOM_FULL, NOT_FOUND, NAT...) */
     BH_EV_ROOMS_UPDATED = 6, /* bh_rooms_get() has the new list */
     BH_EV_ROOMS_FAILED = 7   /* text = reason */

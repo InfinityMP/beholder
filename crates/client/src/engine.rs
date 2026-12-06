@@ -46,9 +46,9 @@ pub enum Event {
     Hosting { room_id: String, nat: Nat },
     HostError(String),
     /// A joiner's probe got through: it will say hello from `addr`.
-    PeerIncoming { addr: SocketAddrV4, key: String, name: String },
+    PeerIncoming { addr: SocketAddrV4, key: String, name: String, relay: bool },
     /// Talk to the host at `addr` (the exact address that answered).
-    JoinReady { addr: SocketAddrV4 },
+    JoinReady { addr: SocketAddrV4, relay: bool },
     JoinFailed(String),
     RoomsUpdated,
     RoomsFailed(String),
@@ -480,7 +480,7 @@ impl Engine {
         if let Some(j) = &self.join {
             if matches!(&j.phase, JoinPhase::Punch { token: t, .. } if *t == token) {
                 self.join = None;
-                self.events.push_back(Event::JoinReady { addr: from });
+                self.events.push_back(Event::JoinReady { addr: from, relay: false });
                 return true;
             }
         }
@@ -490,7 +490,7 @@ impl Engine {
                 t.found = true;
                 // Keep answering its pings for a few seconds; stop probing it.
                 t.until = t.until.min(now + 5_000);
-                self.events.push_back(Event::PeerIncoming { addr: from, key: t.key.clone(), name: t.name.clone() });
+                self.events.push_back(Event::PeerIncoming { addr: from, key: t.key.clone(), name: t.name.clone(), relay: false });
             }
         }
         true
@@ -502,7 +502,7 @@ impl Engine {
                 match leg.on_reply(kind, sid, tail, from, now, &mut self.out) {
                     Some(Some(LegNews::Ready(addr))) => {
                         self.join = None;
-                        self.events.push_back(Event::JoinReady { addr });
+                        self.events.push_back(Event::JoinReady { addr, relay: true });
                     }
                     Some(Some(LegNews::Refused(code))) => {
                         self.join = None;
@@ -518,7 +518,7 @@ impl Engine {
             match h.legs[i].0.on_reply(kind, sid, tail, from, now, &mut self.out) {
                 Some(Some(LegNews::Ready(addr))) => {
                     let (_, key, name) = h.legs.remove(i);
-                    self.events.push_back(Event::PeerIncoming { addr, key, name });
+                    self.events.push_back(Event::PeerIncoming { addr, key, name, relay: true });
                 }
                 Some(Some(LegNews::Refused(_))) => {
                     h.legs.remove(i);
@@ -874,7 +874,7 @@ mod tests {
         assert_eq!((parse_probe(&p), to), (Some((PROBE_PING, "j1")), "198.51.100.7:40001".parse().unwrap()));
         // The joiner's pong arrives: PeerIncoming with its key.
         assert!(h.on_packet(&probe(PROBE_PONG, "j1"), "198.51.100.7:40001".parse().unwrap(), 80));
-        assert_eq!(h.next_event(), Some(Event::PeerIncoming { addr: "198.51.100.7:40001".parse().unwrap(), key: "K".into(), name: "Adam".into() }));
+        assert_eq!(h.next_event(), Some(Event::PeerIncoming { addr: "198.51.100.7:40001".parse().unwrap(), key: "K".into(), name: "Adam".into(), relay: false }));
         // Players change: re-announce within a second.
         h.host_update(2, None, 100);
         assert!(h.tick(500, 1_800_000_000).iter().all(|j| !matches!(j, Job::Announce { .. })));
@@ -897,7 +897,7 @@ mod tests {
         assert_eq!(sent.len(), 2);
         // The host's ping comes from its LAN address: answer it, and that's the address to use.
         assert!(j.on_packet(&probe(PROBE_PING, "j1"), "192.168.1.20:27100".parse().unwrap(), 60));
-        assert_eq!(j.next_event(), Some(Event::JoinReady { addr: "192.168.1.20:27100".parse().unwrap() }));
+        assert_eq!(j.next_event(), Some(Event::JoinReady { addr: "192.168.1.20:27100".parse().unwrap(), relay: false }));
         assert_eq!(parse_probe(&j.next_send().unwrap().0), Some((PROBE_PONG, "j1")));
         // Unrelated game packets pass through.
         assert!(!j.on_packet(b"DMC?....", "192.168.1.20:27100".parse().unwrap(), 70));
