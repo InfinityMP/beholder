@@ -15,3 +15,5 @@ getrandom = "0.2"
 
 [dev-dependencies]
 beholder-client = { path = "../client" }
+base64.workspace = true
+getrandom = "0.2"

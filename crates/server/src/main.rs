@@ -3,7 +3,8 @@
 //! Environment: `BEHOLDER_BIND` (default `0.0.0.0:7100`), `BEHOLDER_TRUST_CF_CONNECTING_IP`
 //! (`true` only behind a Cloudflare tunnel), `BEHOLDER_GAMES` (a games.toml replacing the built-in one),
 //! `BEHOLDER_RELAY_ADDR` (`ip:port` of beholder-relay's control socket) with `BEHOLDER_RELAY_KEY_FILE`
-//! (the pass-signing seed `beholder-relay keygen` wrote): both or neither.
+//! (the pass-signing seed `beholder-relay keygen` wrote) or `BEHOLDER_RELAY_KEY` (that seed inline):
+//! both or neither.
 
 use beholder_core::http::{serve, system_clock, AppState, Relay};
 
@@ -27,8 +28,14 @@ async fn main() {
         std::process::exit(2);
     });
     let mut state = AppState::new(games, trust_cf, system_clock());
-    match (std::env::var("BEHOLDER_RELAY_ADDR"), std::env::var("BEHOLDER_RELAY_KEY_FILE")) {
-        (Ok(addr), Ok(file)) => match beholder::relay_key(&file) {
+    // The seed inline (BEHOLDER_RELAY_KEY, for hosts that pass secrets as environment) or in a file.
+    let key = match (std::env::var("BEHOLDER_RELAY_KEY"), std::env::var("BEHOLDER_RELAY_KEY_FILE")) {
+        (Ok(seed), _) => Ok(("BEHOLDER_RELAY_KEY".to_string(), beholder::relay_key_from(&seed))),
+        (_, Ok(file)) => Ok((file.clone(), std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| beholder::relay_key_from(&t)))),
+        (Err(e), _) => Err(e),
+    };
+    match (std::env::var("BEHOLDER_RELAY_ADDR"), key) {
+        (Ok(addr), Ok((file, key))) => match key {
             Ok(key) if addr.parse::<std::net::SocketAddrV4>().is_ok() => {
                 eprintln!("beholder: relay at {addr}");
                 state = state.with_relay(Relay { addr, key });
@@ -37,7 +44,7 @@ async fn main() {
             Err(e) => fail(&format!("{file}: {e}")),
         },
         (Err(_), Err(_)) => {}
-        _ => fail("set both BEHOLDER_RELAY_ADDR and BEHOLDER_RELAY_KEY_FILE, or neither"),
+        _ => fail("set both BEHOLDER_RELAY_ADDR and BEHOLDER_RELAY_KEY(_FILE), or neither"),
     }
     if let Err(e) = serve(&bind, state).await {
         eprintln!("beholder: {e}");

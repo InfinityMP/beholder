@@ -188,3 +188,85 @@ async fn bad_passes_and_strangers_get_nothing() {
     // Plain data before the other side binds goes nowhere.
     assert!(ask(b"hello".to_vec(), SocketAddrV4::new(*ctl.ip(), jport)).await.is_none());
 }
+
+/// The deployed relay, end to end from outside: `BEHOLDER_RELAY_REMOTE=ip:7710
+/// BEHOLDER_RELAY_KEY_FILE=<pass seed> cargo test -p beholder-relay --test relay -- --ignored`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn deployed_relay_carries_a_session() {
+    use base64::Engine as _;
+    let ctl: SocketAddrV4 = std::env::var("BEHOLDER_RELAY_REMOTE").expect("BEHOLDER_RELAY_REMOTE").parse().unwrap();
+    let seed = std::fs::read_to_string(std::env::var("BEHOLDER_RELAY_KEY_FILE").expect("BEHOLDER_RELAY_KEY_FILE")).unwrap();
+    let seed: [u8; 32] = base64::engine::general_purpose::STANDARD.decode(seed.trim()).unwrap().try_into().unwrap();
+    let key = SigningKey::from_bytes(&seed);
+    let mut sid = [0u8; 16];
+    getrandom::getrandom(&mut sid).unwrap();
+    let side = || {
+        let s = UdpSocket::bind("0.0.0.0:0").unwrap();
+        s.set_nonblocking(true).unwrap();
+        s
+    };
+    let (hs, js) = (side(), side());
+    let mut legs = [(rl::issue(&key, sid, rl::HOST, beholder_relay::unix_secs() + 60), None::<u16>, false), (rl::issue(&key, sid, rl::JOINER, beholder_relay::unix_secs() + 60), None, false)];
+    let socks = [&hs, &js];
+    for _ in 0..100 {
+        for (i, (token, port, ready)) in legs.iter_mut().enumerate() {
+            if !*ready {
+                let (kind, to) = match port {
+                    None => (rl::ALLOC, ctl),
+                    Some(p) => (rl::BIND, SocketAddrV4::new(*ctl.ip(), *p)),
+                };
+                socks[i].send_to(&rl::request(kind, token), to).unwrap();
+            }
+            let mut b = [0u8; 256];
+            while let Ok((n, _)) = socks[i].recv_from(&mut b) {
+                match rl::parse_reply(&b[..n]) {
+                    Some((rl::ALLOCATED, s, p)) if s == sid => *port = Some(u16::from_be_bytes([p[0], p[1]])),
+                    Some((rl::STATE, s, [1])) if s == sid => *ready = true,
+                    Some((rl::REFUSED, _, c)) => panic!("refused {c:?}"),
+                    _ => {}
+                }
+            }
+        }
+        if legs.iter().all(|l| l.2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(legs.iter().all(|l| l.2), "both sides bound: {:?}", legs.iter().map(|l| (l.1, l.2)).collect::<Vec<_>>());
+    let (hp, jp) = (legs[0].1.unwrap(), legs[1].1.unwrap());
+    // Joiner → its port → host, from the host's port; and back.
+    let mut got = None;
+    for _ in 0..30 {
+        js.send_to(b"ping-through-relay", SocketAddrV4::new(*ctl.ip(), jp)).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut b = [0u8; 64];
+        // Skip the relay's own packets (a late STATE), as the client library does.
+        while let Ok((n, from)) = hs.recv_from(&mut b) {
+            if rl::parse_reply(&b[..n]).is_none() {
+                got = Some((b[..n].to_vec(), from));
+            }
+        }
+        if got.is_some() {
+            break;
+        }
+    }
+    let (data, from) = got.expect("host got the joiner's packet");
+    assert_eq!((data.as_slice(), from), (&b"ping-through-relay"[..], SocketAddr::V4(SocketAddrV4::new(*ctl.ip(), hp))));
+    hs.send_to(b"pong", from).unwrap();
+    let mut back = None;
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut b = [0u8; 64];
+        while let Ok((n, _)) = js.recv_from(&mut b) {
+            if rl::parse_reply(&b[..n]).is_none() {
+                back = Some(b[..n].to_vec());
+            }
+        }
+        if back.is_some() {
+            break;
+        }
+    }
+    assert_eq!(back.as_deref(), Some(&b"pong"[..]));
+    eprintln!("relay {ctl}: host port {hp}, joiner port {jp}, both ways OK");
+}

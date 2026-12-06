@@ -38,10 +38,9 @@ pub fn games() -> Vec<Arc<dyn Game>> {
     games_from_toml(DEFAULT_GAMES).expect("built-in games.toml")
 }
 
-/// The relay pass-signing key: a file holding the 32-byte seed in base64 (`beholder-relay keygen`).
-pub fn relay_key(path: &str) -> Result<ed25519_dalek::SigningKey, String> {
+/// The relay pass-signing key from its seed in base64 (what `beholder-relay keygen` writes).
+pub fn relay_key_from(text: &str) -> Result<ed25519_dalek::SigningKey, String> {
     use base64::Engine;
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let seed: [u8; 32] = base64::engine::general_purpose::STANDARD
         .decode(text.trim())
         .ok()
