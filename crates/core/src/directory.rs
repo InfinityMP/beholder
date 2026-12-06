@@ -1,0 +1,297 @@
+//! Listings, room join mailboxes and every limit, in memory. One mutex guards it all: each call
+//! is a few hash lookups (signatures are checked before the lock is taken).
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+
+use tokio::sync::Notify;
+
+use crate::limits::{Counters, Limit, MINUTE};
+use crate::wire::{Announce, Nat};
+
+/// A listing whose last announce is older than this is gone.
+pub const TTL_MS: u64 = 90_000;
+/// Listings kept for one game, and for all of them.
+pub const MAX_PER_GAME: usize = 500;
+pub const MAX_TOTAL: usize = 2_000;
+/// Live listings of one game announced from one client address (a household may host a couple).
+pub const MAX_KEYS_PER_IP: usize = 4;
+/// Joins waiting for a host's poll, and how long one waits before it's dropped.
+pub const MAILBOX: usize = 16;
+pub const JOIN_TTL_MS: u64 = 30_000;
+
+pub const ANNOUNCE_PER_KEY: Limit = Limit { max: 12, window_ms: MINUTE };
+pub const ANNOUNCE_PER_IP: Limit = Limit { max: 60, window_ms: MINUTE };
+pub const ANNOUNCE_GLOBAL: Limit = Limit { max: 3_000, window_ms: MINUTE };
+pub const LIST_PER_IP: Limit = Limit { max: 60, window_ms: MINUTE };
+pub const LIST_GLOBAL: Limit = Limit { max: 6_000, window_ms: MINUTE };
+pub const JOIN_PER_IP: Limit = Limit { max: 20, window_ms: MINUTE };
+pub const JOIN_PER_ROOM: Limit = Limit { max: 30, window_ms: MINUTE };
+pub const POLL_PER_KEY: Limit = Limit { max: 120, window_ms: MINUTE };
+
+/// What a request is, for the address and global budgets taken before parsing.
+#[derive(Debug, Clone, Copy)]
+pub enum Op {
+    Announce,
+    List,
+    Join,
+}
+
+/// A joiner waiting to be introduced to a host.
+#[derive(Debug, Clone)]
+pub struct PendingJoin {
+    pub join_id: String,
+    pub name: String,
+    pub version: String,
+    pub candidates: Vec<String>,
+    pub nat: Nat,
+    pub at: u64,
+}
+
+pub struct Entry {
+    pub id: String,
+    pub ann: Announce,
+    pub first_seen: u64,
+    pub last_seen: u64,
+    ip: String,
+    joins: VecDeque<PendingJoin>,
+    notify: Arc<Notify>,
+}
+
+/// Why the directory turned a request away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// 429, retry after this many ms.
+    RateLimited(u64),
+    /// 409: older than the listing's latest announce (a replay).
+    Replayed,
+    /// 403: this address already lists `MAX_KEYS_PER_IP` of this game.
+    TooManyKeys,
+    /// 503: the directory is full, retry later.
+    Full,
+    /// 404: no such listing (expired or withdrawn).
+    NotFound,
+    /// 403: the listing belongs to another key.
+    NotYours,
+}
+
+#[derive(Default)]
+pub struct Directory {
+    /// (game, listing id) → entry.
+    entries: HashMap<(String, String), Entry>,
+    counters: Counters,
+    next_join: u64,
+}
+
+impl Directory {
+    /// Before parsing: the global and per-address budgets.
+    pub fn admit(&mut self, op: Op, ip: &str, now: u64) -> Result<(), Refusal> {
+        let (global, per_ip, tag) = match op {
+            Op::Announce => (ANNOUNCE_GLOBAL, ANNOUNCE_PER_IP, "a"),
+            Op::List => (LIST_GLOBAL, LIST_PER_IP, "l"),
+            Op::Join => (ANNOUNCE_GLOBAL, JOIN_PER_IP, "j"),
+        };
+        self.counters.take(tag, global, now).map_err(Refusal::RateLimited)?;
+        self.counters.take(&format!("{tag}ip:{ip}"), per_ip, now).map_err(Refusal::RateLimited)
+    }
+
+    /// A verified announce under listing `id` (from [`crate::wire::listing_id`]).
+    pub fn announce(&mut self, game: &str, id: &str, a: &Announce, ip: &str, now: u64) -> Result<(), Refusal> {
+        self.counters.take(&format!("key:{}", a.public_key), ANNOUNCE_PER_KEY, now).map_err(Refusal::RateLimited)?;
+        self.expire(now);
+        let k = (game.to_string(), id.to_string());
+        let from_ip = self.entries.iter().filter(|((g, _), e)| g == game && e.ip == ip).count();
+        match self.entries.get_mut(&k) {
+            Some(e) if a.issued_at < e.ann.issued_at => Err(Refusal::Replayed),
+            Some(e) if e.ip != ip && from_ip >= MAX_KEYS_PER_IP => Err(Refusal::TooManyKeys),
+            Some(e) => {
+                e.ann = a.clone();
+                e.last_seen = now;
+                e.ip = ip.to_string();
+                Ok(())
+            }
+            None => {
+                if from_ip >= MAX_KEYS_PER_IP {
+                    return Err(Refusal::TooManyKeys);
+                }
+                let in_game = self.entries.keys().filter(|(g, _)| g == game).count();
+                if in_game >= MAX_PER_GAME || self.entries.len() >= MAX_TOTAL {
+                    return Err(Refusal::Full);
+                }
+                let e = Entry {
+                    id: id.to_string(),
+                    ann: a.clone(),
+                    first_seen: now,
+                    last_seen: now,
+                    ip: ip.to_string(),
+                    joins: VecDeque::new(),
+                    notify: Arc::new(Notify::new()),
+                };
+                self.entries.insert(k, e);
+                Ok(())
+            }
+        }
+    }
+
+    /// A verified withdraw: drop the listing if it's this key's and not newer than the request.
+    pub fn withdraw(&mut self, game: &str, id: &str, issued_at: u64) -> Result<(), Refusal> {
+        let k = (game.to_string(), id.to_string());
+        match self.entries.get(&k) {
+            None => Err(Refusal::NotFound),
+            Some(e) if issued_at < e.ann.issued_at => Err(Refusal::Replayed),
+            Some(e) => {
+                // Wake a waiting poll so it sees the room is gone.
+                e.notify.notify_one();
+                self.entries.remove(&k);
+                Ok(())
+            }
+        }
+    }
+
+    /// Live listings of `game`, most players first, then by name.
+    pub fn list(&mut self, game: &str, now: u64) -> Vec<&Entry> {
+        self.expire(now);
+        let mut v: Vec<&Entry> = self.entries.iter().filter(|((g, _), _)| g == game).map(|(_, e)| e).collect();
+        v.sort_by(|a, b| b.ann.players.cmp(&a.ann.players).then_with(|| a.ann.name.to_lowercase().cmp(&b.ann.name.to_lowercase())));
+        v
+    }
+
+    pub fn count(&self, game: &str) -> usize {
+        self.entries.keys().filter(|(g, _)| g == game).count()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn get(&mut self, game: &str, id: &str, now: u64) -> Option<&Entry> {
+        self.expire(now);
+        self.entries.get(&(game.to_string(), id.to_string()))
+    }
+
+    /// Queue a (verified, compatible) join for the room's host. Returns the join id.
+    pub fn push_join(&mut self, game: &str, id: &str, mut j: PendingJoin, now: u64) -> Result<String, Refusal> {
+        self.counters.take(&format!("room:{game}:{id}"), JOIN_PER_ROOM, now).map_err(Refusal::RateLimited)?;
+        self.next_join += 1;
+        let join_id = format!("j{:x}{:04x}", now, self.next_join & 0xffff);
+        let e = self.entries.get_mut(&(game.to_string(), id.to_string())).ok_or(Refusal::NotFound)?;
+        e.joins.retain(|x| now.saturating_sub(x.at) <= JOIN_TTL_MS);
+        if e.joins.len() >= MAILBOX {
+            e.joins.pop_front();
+        }
+        j.join_id = join_id.clone();
+        j.at = now;
+        e.joins.push_back(j);
+        e.notify.notify_one();
+        Ok(join_id)
+    }
+
+    /// The host's poll: the joins waiting (taken out), or none plus the room's bell to wait on.
+    pub fn take_joins(&mut self, game: &str, id: &str, public_key: &str, now: u64) -> Result<(Vec<PendingJoin>, Arc<Notify>), Refusal> {
+        self.counters.take(&format!("poll:{public_key}"), POLL_PER_KEY, now).map_err(Refusal::RateLimited)?;
+        self.take_joins_uncounted(game, id, public_key, now)
+    }
+
+    /// [`Self::take_joins`] without counting against the poll budget (a long poll looking again
+    /// after its bell rang).
+    pub fn take_joins_uncounted(&mut self, game: &str, id: &str, public_key: &str, now: u64) -> Result<(Vec<PendingJoin>, Arc<Notify>), Refusal> {
+        self.expire(now);
+        let e = self.entries.get_mut(&(game.to_string(), id.to_string())).ok_or(Refusal::NotFound)?;
+        if e.ann.public_key != public_key {
+            return Err(Refusal::NotYours);
+        }
+        e.joins.retain(|x| now.saturating_sub(x.at) <= JOIN_TTL_MS);
+        Ok((e.joins.drain(..).collect(), e.notify.clone()))
+    }
+
+    fn expire(&mut self, now: u64) {
+        self.entries.retain(|_, e| now.saturating_sub(e.last_seen) <= TTL_MS);
+    }
+
+    /// Drop expired listings and idle counters (the server runs this every few seconds).
+    pub fn sweep(&mut self, now: u64) {
+        self.expire(now);
+        self.counters.sweep(now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{public_key_b64, Meta};
+    use ed25519_dalek::SigningKey;
+
+    fn ann(seed: u8, issued: u64, players: u32) -> (String, Announce) {
+        let pk = public_key_b64(&SigningKey::from_bytes(&[seed; 32]));
+        let a = Announce {
+            public_key: pk.clone(),
+            issued_at: issued,
+            name: format!("Room {seed}"),
+            region: String::new(),
+            version: "1".into(),
+            players,
+            capacity: 4,
+            meta: Meta::new(),
+            endpoint: None,
+            candidates: vec!["203.0.113.5:1".into()],
+            nat: Some(Nat::Open),
+        };
+        (crate::wire::listing_id(&pk).unwrap(), a)
+    }
+
+    fn join() -> PendingJoin {
+        PendingJoin { join_id: String::new(), name: "p".into(), version: "1".into(), candidates: vec!["198.51.100.1:5".into()], nat: Nat::Restricted, at: 0 }
+    }
+
+    #[test]
+    fn listings_refresh_expire_sort_and_stay_per_game() {
+        let mut d = Directory::default();
+        let (i1, a1) = ann(1, 100, 1);
+        let (i2, a2) = ann(2, 100, 3);
+        d.announce("g", &i1, &a1, "1.1.1.1", 0).unwrap();
+        d.announce("g", &i2, &a2, "2.2.2.2", 0).unwrap();
+        d.announce("h", &i1, &a1, "1.1.1.1", 0).unwrap();
+        assert_eq!(d.list("g", 1).iter().map(|e| e.ann.players).collect::<Vec<_>>(), vec![3, 1]);
+        assert_eq!(d.count("h"), 1);
+        let (_, a1b) = ann(1, 130, 1);
+        d.announce("g", &i1, &a1b, "1.1.1.1", 60_000).unwrap();
+        assert_eq!(d.list("g", TTL_MS + 1).len(), 1);
+        assert_eq!(d.announce("g", &i1, &a1, "1.1.1.1", 60_001), Err(Refusal::Replayed));
+        assert_eq!(d.withdraw("g", &i1, 129), Err(Refusal::Replayed));
+        d.withdraw("g", &i1, 131).unwrap();
+        assert!(d.list("g", 60_002).is_empty());
+    }
+
+    #[test]
+    fn per_ip_cap_is_per_game() {
+        let mut d = Directory::default();
+        for s in 1..=MAX_KEYS_PER_IP as u8 {
+            let (i, a) = ann(s, 1, 0);
+            d.announce("g", &i, &a, "1.1.1.1", 0).unwrap();
+        }
+        let (i, a) = ann(99, 1, 0);
+        assert_eq!(d.announce("g", &i, &a, "1.1.1.1", 0), Err(Refusal::TooManyKeys));
+        assert!(d.announce("h", &i, &a, "1.1.1.1", 0).is_ok());
+    }
+
+    #[test]
+    fn joins_reach_only_the_owner_and_expire() {
+        let mut d = Directory::default();
+        let (i, a) = ann(1, 1, 1);
+        d.announce("g", &i, &a, "1.1.1.1", 0).unwrap();
+        assert_eq!(d.push_join("g", "nope", join(), 0), Err(Refusal::NotFound));
+        let jid = d.push_join("g", &i, join(), 1_000).unwrap();
+        let other = public_key_b64(&SigningKey::from_bytes(&[2; 32]));
+        assert!(matches!(d.take_joins("g", &i, &other, 1_000), Err(Refusal::NotYours)));
+        let (got, _) = d.take_joins("g", &i, &a.public_key, 2_000).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].join_id, jid);
+        assert!(d.take_joins("g", &i, &a.public_key, 2_000).unwrap().0.is_empty());
+        d.push_join("g", &i, join(), 3_000).unwrap();
+        assert!(d.take_joins("g", &i, &a.public_key, 3_000 + JOIN_TTL_MS + 1).unwrap().0.is_empty());
+    }
+}

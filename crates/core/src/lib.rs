@@ -1,0 +1,15 @@
+//! Beholder core: the game-agnostic directory behind beholder.anarqz.dev (docs/API.md).
+//!
+//! - [`game`]: what a game crate provides (`Game`), and the two kinds of listing.
+//! - [`wire`]: request bodies, field rules and the Ed25519 signatures.
+//! - [`directory`]: listings, room join mailboxes and every limit, in memory.
+//! - [`http`]: the v2 HTTP API, plus any routes a game adds (MKWMP's v1).
+
+pub mod directory;
+pub mod game;
+pub mod http;
+pub mod limits;
+pub mod time;
+pub mod wire;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

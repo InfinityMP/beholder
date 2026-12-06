@@ -1,0 +1,21 @@
+# The `beholder` binary: every game crate on one HTTP port.
+[package]
+name = "beholder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+beholder-core.workspace = true
+beholder-mkwmp.workspace = true
+beholder-forzamp.workspace = true
+beholder-metroidcoop.workspace = true
+beholder-goldeneyemp.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+serde_json.workspace = true
+ed25519-dalek.workspace = true
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

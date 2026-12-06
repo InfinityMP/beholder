@@ -1,0 +1,18 @@
+[package]
+name = "beholder-mkwmp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+beholder-core.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

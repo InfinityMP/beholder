@@ -1,0 +1,184 @@
+//! The whole API through the router: MKWMP's v1 next to v2, and a room join end to end.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::connect_info::MockConnectInfo;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use beholder_core::http::{router, AppState};
+use beholder_core::wire::{self, Announce, Join, Meta, Nat};
+use ed25519_dalek::SigningKey;
+use http_body_util::BodyExt;
+use serde_json::Value;
+use tower::ServiceExt;
+
+const NOW_S: u64 = 1_800_000_000;
+
+fn app() -> Router {
+    let t = Arc::new(AtomicU64::new(NOW_S * 1000));
+    let state = AppState::new(beholder::games(), false, Arc::new(move || t.load(Ordering::Relaxed)));
+    router(state).layer(MockConnectInfo(SocketAddr::from(([198, 51, 100, 7], 4000))))
+}
+
+async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
+    let res = app.clone().oneshot(req).await.unwrap();
+    let st = res.status();
+    let b = res.into_body().collect().await.unwrap().to_bytes();
+    (st, serde_json::from_slice(&b).unwrap_or(Value::Null))
+}
+
+fn post(uri: &str, body: Vec<u8>, sig: Option<String>) -> Request<Body> {
+    let mut r = Request::post(uri).header("content-type", "application/json");
+    if let Some(s) = sig {
+        r = r.header("beholder-signature", s);
+    }
+    r.body(Body::from(body)).unwrap()
+}
+
+fn get(uri: &str) -> Request<Body> {
+    Request::get(uri).body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn mkwmp_v1_and_v2_list_the_same_servers() {
+    let app = app();
+    let key = SigningKey::from_bytes(&[3; 32]);
+    let a = beholder_mkwmp::v1::Announce::signed(
+        &key,
+        beholder_mkwmp::v1::Announce {
+            kind: "server".into(),
+            public_key: String::new(),
+            endpoint: "https://mkw.example.net".into(),
+            name: "MKWMP Official".into(),
+            region: "sa-east".into(),
+            version: "1.8.0".into(),
+            capacity: 50,
+            seated: 7,
+            queued: 2,
+            issued_at: NOW_S,
+            signature: String::new(),
+        },
+    );
+    let (st, _) = send(&app, post("/beholder/v1/announce", serde_json::to_vec(&a).unwrap(), None)).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    let (st, v1) = send(&app, get("/beholder/v1/servers")).await;
+    assert_eq!(st, StatusCode::OK);
+    let s = &v1["items"][0];
+    assert_eq!((s["name"].as_str(), s["seated"].as_u64(), s["queued"].as_u64()), (Some("MKWMP Official"), Some(7), Some(2)));
+    assert_eq!(s["endpoint"], "https://mkw.example.net");
+
+    let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
+    assert_eq!(v2["kind"], "server");
+    assert_eq!(v2["items"][0]["players"], 7);
+    assert_eq!(v2["items"][0]["meta"]["queued"], 2);
+
+    // A tampered v1 announce is refused.
+    let mut bad = a.clone();
+    bad.seated = 8;
+    let (st, _) = send(&app, post("/beholder/v1/announce", serde_json::to_vec(&bad).unwrap(), None)).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
+    let app = app();
+    let host = SigningKey::from_bytes(&[5; 32]);
+    let ann = Announce {
+        public_key: wire::public_key_b64(&host),
+        issued_at: NOW_S,
+        name: "Samus".into(),
+        region: "sa-east".into(),
+        version: "0.2.0".into(),
+        players: 1,
+        capacity: 4,
+        meta: Meta::new(),
+        endpoint: None,
+        candidates: vec!["203.0.113.5:27100".into(), "192.168.1.20:27100".into()],
+        nat: Some(Nat::Restricted),
+    };
+    let body = serde_json::to_vec(&ann).unwrap();
+    // Unsigned, then signed for another game: refused.
+    assert_eq!(send(&app, post("/v2/metroidcoop/announce", body.clone(), None)).await.0, StatusCode::UNAUTHORIZED);
+    let wrong = wire::sign(&host, "announce", "goldeneyemp", "", &body);
+    assert_eq!(send(&app, post("/v2/metroidcoop/announce", body.clone(), Some(wrong))).await.0, StatusCode::UNAUTHORIZED);
+    // A room game refuses an endpoint-less server shape the other way round too.
+    assert_eq!(send(&app, post("/v2/mkwmp/announce", body.clone(), Some(wire::sign(&host, "announce", "mkwmp", "", &body)))).await.0, StatusCode::BAD_REQUEST);
+
+    let sig = wire::sign(&host, "announce", "metroidcoop", "", &body);
+    let (st, r) = send(&app, post("/v2/metroidcoop/announce", body, Some(sig))).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let id = r["id"].as_str().unwrap().to_string();
+
+    let (_, list) = send(&app, get("/v2/metroidcoop/listings")).await;
+    let item = &list["items"][0];
+    assert_eq!(item["id"], id.as_str());
+    assert!(item.get("candidates").is_none() && item.get("publicKey").is_none(), "{item}");
+    assert_eq!(send(&app, get("/v2/goldeneyemp/listings")).await.1["items"].as_array().unwrap().len(), 0);
+
+    // The host waits for joins...
+    let poll = {
+        let app = app.clone();
+        let host = host.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            let t = NOW_S.to_string();
+            let req = Request::get(format!("/v2/metroidcoop/rooms/{id}/joins?wait=5"))
+                .header("beholder-key", wire::public_key_b64(&host))
+                .header("beholder-time", &t)
+                .header("beholder-signature", wire::sign(&host, "joins", "metroidcoop", &id, t.as_bytes()))
+                .body(Body::empty())
+                .unwrap();
+            send(&app, req).await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    // ...a joiner on another version is turned away, the right one gets the host's candidates...
+    let joiner = SigningKey::from_bytes(&[6; 32]);
+    let mut j = Join {
+        public_key: wire::public_key_b64(&joiner),
+        issued_at: NOW_S,
+        name: "Adam".into(),
+        version: "0.1.9".into(),
+        candidates: vec!["198.51.100.7:40001".into()],
+        nat: Nat::Restricted,
+    };
+    let jb = serde_json::to_vec(&j).unwrap();
+    let uri = format!("/v2/metroidcoop/rooms/{id}/join");
+    let (st, r) = send(&app, post(&uri, jb.clone(), Some(wire::sign(&joiner, "join", "metroidcoop", &id, &jb)))).await;
+    assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::CONFLICT, Some("INCOMPATIBLE")));
+    j.version = "0.2.0".into();
+    let jb = serde_json::to_vec(&j).unwrap();
+    let (st, r) = send(&app, post(&uri, jb.clone(), Some(wire::sign(&joiner, "join", "metroidcoop", &id, &jb)))).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["host"]["candidates"][0], "203.0.113.5:27100");
+
+    // ...and the waiting poll wakes with the joiner's candidates.
+    let (st, got) = poll.await.unwrap();
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(got["items"][0]["joinId"], r["joinId"]);
+    assert_eq!(got["items"][0]["candidates"][0], "198.51.100.7:40001");
+    assert_eq!(got["items"][0]["name"], "Adam");
+
+    // Only the host's key may poll.
+    let t = NOW_S.to_string();
+    let req = Request::get(format!("/v2/metroidcoop/rooms/{id}/joins"))
+        .header("beholder-key", wire::public_key_b64(&joiner))
+        .header("beholder-time", &t)
+        .header("beholder-signature", wire::sign(&joiner, "joins", "metroidcoop", &id, t.as_bytes()))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, req).await.0, StatusCode::FORBIDDEN);
+
+    // Withdrawn: gone from the list.
+    let w = serde_json::to_vec(&serde_json::json!({"publicKey": wire::public_key_b64(&host), "issuedAt": NOW_S})).unwrap();
+    let (st, _) = send(&app, post("/v2/metroidcoop/withdraw", w.clone(), Some(wire::sign(&host, "withdraw", "metroidcoop", "", &w)))).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(send(&app, get("/v2/metroidcoop/listings")).await.1["items"].as_array().unwrap().len(), 0);
+    let (_, games) = send(&app, get("/v2/games")).await;
+    assert_eq!(games["items"].as_array().unwrap().len(), 4);
+}

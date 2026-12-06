@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/mkwmp", "crates/forzamp", "crates/metroidcoop", "crates/goldeneyemp", "crates/server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/InfinityMP/beholder"
+
+[workspace.dependencies]
+beholder-core = { path = "crates/core" }
+beholder-mkwmp = { path = "crates/mkwmp" }
+beholder-forzamp = { path = "crates/forzamp" }
+beholder-metroidcoop = { path = "crates/metroidcoop" }
+beholder-goldeneyemp = { path = "crates/goldeneyemp" }
+tokio = { version = "1", features = ["net", "signal", "time", "sync", "macros", "rt-multi-thread"] }
+axum = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ed25519-dalek = "2"
+base64 = "0.22"
+
+[profile.release]
+strip = true
+lto = true
