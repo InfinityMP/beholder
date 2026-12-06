@@ -23,7 +23,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use beholder_proto::{Meta, Nat};
 use ed25519_dalek::SigningKey;
-use engine::{Done, Engine, Event, IncomingJoin, Job};
+use engine::{Done, Engine, Event, IncomingJoin, Job, JoinAnswer, RelayPass};
 
 pub const DEFAULT_URL: &str = "https://beholder.anarqz.dev";
 
@@ -147,6 +147,7 @@ fn run_job(agent: &ureq::Agent, base: &str, job: Job) -> Done {
                                         .as_array()
                                         .map(|c| c.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                                         .unwrap_or_default(),
+                                    relay: RelayPass::from_json(&i["relay"]),
                                 })
                                 .collect()
                         })
@@ -171,11 +172,11 @@ fn run_job(agent: &ureq::Agent, base: &str, job: Job) -> Done {
                 .and_then(|s| {
                     let v: serde_json::Value = serde_json::from_str(&s).map_err(|e| e.to_string())?;
                     let id = v["joinId"].as_str().ok_or("bad answer")?.to_string();
-                    let c = v["host"]["candidates"]
+                    let host = v["host"]["candidates"]
                         .as_array()
                         .map(|c| c.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                         .unwrap_or_default();
-                    Ok((id, c))
+                    Ok(JoinAnswer { join_id: id, host, relay: RelayPass::from_json(&v["relay"]) })
                 }),
         ),
     }

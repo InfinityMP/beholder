@@ -77,7 +77,10 @@ Generic rules: `publicKey` base64 (32 bytes); `name` 1-48 chars, no control char
    Joins are delivered once and dropped after 30 s; only the room's key may poll (`403 NOT_YOURS`).
 3. **Both** send small UDP probes from their game socket to every candidate of the other side, every
    200 ms, for up to `punchForSecs`. The first probe answered wins; the game then uses that address.
-   If nothing gets through in ~3 s and either side is `symmetric`, use the relay (coming next).
+   If nothing gets through in ~3 s, the joiner switches to the relay (§7).
+
+When Beholder runs a relay, the join answer and each poll item also carry
+`"relay":{"addr":"216.238.102.237:7710","token":"…"}`: that side's pass for this join.
 
 A join reveals the host's candidates to that joiner, and the joiner's to the host: peer-to-peer
 needs it. Nothing else ever sees them.
@@ -94,3 +97,28 @@ Per minute: 12 announces per key, 60 announces and 60 lists per address, 20 join
 `POST /beholder/v1/announce` and `GET /beholder/v1/servers` are unchanged from MKWMP's
 `docs/contracts/BEHOLDER_API.md` (domain `mkwmp-beholder-announce-v1`). They read and write the
 `mkwmp` listings, so v1 and v2 show the same servers.
+
+## 7. Relay
+
+For players whose NATs won't punch (CGNAT, symmetric NAT, strict ISP routers). `beholder-relay` runs
+next to the game servers; it carries the game's own UDP unchanged, so a game needs no relay code
+beyond the client library.
+
+- **Passes.** Every room join gets two passes, one per side, for the same session id. A pass is
+  URL-safe base64 of `sid(16) role('h'|'j') exp(u64 BE, Unix s) sig(64)`, where `sig` is Beholder's
+  Ed25519 signature of `beholder-relay-v1\n` + sid + role + exp. Good for 120 s to start a session.
+- **Packets** (UDP, from the game socket, all starting with `BHR1`):
+  - `BHR1 01 len token` to the control address → `BHR1 05 sid port(u16 BE)`: this side's relay port.
+  - `BHR1 02 len token` to that port, every 500 ms → `BHR1 06 sid ready(0|1)`; the relay also sends
+    `ready=1` to the side that bound first when the second binds.
+  - `BHR1 07 sid code` on refusal: 1 bad or expired pass, 2 relay full, 3 too many sessions from
+    this address.
+- **Then** anything the host sends to its port goes out of the joiner's port to the joiner, and the
+  other way round. Each side uses `relay-ip:its-port` as the other player's address (the client
+  library reports it in `BH_EV_JOIN_READY` / `BH_EV_PEER_INCOMING`). Only the bound addresses can
+  send; anything else is dropped.
+- **When.** The host opens its side as soon as it hears of a join; the joiner only if punching found
+  nothing within 3 s. A direct path always wins when there is one.
+- **Limits.** 100 sessions (two ports each), 8 live and 30 new per minute per address, 512 KiB/s per
+  session. A session closes 60 s after its last packet, 30 s after opening if a side never binds,
+  and after 6 h regardless.

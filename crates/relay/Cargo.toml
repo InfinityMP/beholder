@@ -1,0 +1,17 @@
+# `beholder-relay`: forwards a room game's UDP between two players whose NATs won't punch, from a
+# port of its own per side (docs/API.md §7). Only joins Beholder signed a pass for get a session.
+[package]
+name = "beholder-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+beholder-proto.workspace = true
+tokio.workspace = true
+ed25519-dalek.workspace = true
+base64.workspace = true
+getrandom = "0.2"
+
+[dev-dependencies]
+beholder-client = { path = "../client" }

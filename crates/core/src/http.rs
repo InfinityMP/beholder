@@ -38,11 +38,39 @@ pub struct AppState {
     trust_cf: bool,
     clock: Clock,
     games: Arc<Vec<Arc<dyn Game>>>,
+    relay: Option<Arc<Relay>>,
 }
+
+/// Beholder's relay (docs/API.md §7): where it listens, and the key its passes are signed with.
+pub struct Relay {
+    /// `ip:port` of the relay's control socket, public.
+    pub addr: String,
+    pub key: ed25519_dalek::SigningKey,
+}
+
+/// How long a relay pass stays good for allocating and binding (the session then lives on traffic).
+pub const RELAY_PASS_SECS: u64 = 120;
 
 impl AppState {
     pub fn new(games: Vec<Arc<dyn Game>>, trust_cf: bool, clock: Clock) -> Self {
-        Self { dir: Arc::new(Mutex::new(Directory::default())), trust_cf, clock, games: Arc::new(games) }
+        Self { dir: Arc::new(Mutex::new(Directory::default())), trust_cf, clock, games: Arc::new(games), relay: None }
+    }
+
+    /// Hand out relay passes with every room join.
+    pub fn with_relay(mut self, relay: Relay) -> Self {
+        self.relay = Some(Arc::new(relay));
+        self
+    }
+
+    /// The joiner's and the host's passes for one join, each `{"addr","token"}`.
+    fn relay_passes(&self, now_ms: u64) -> Option<(Value, Value)> {
+        let r = self.relay.as_ref()?;
+        let mut sid = [0u8; 16];
+        getrandom::getrandom(&mut sid).ok()?;
+        let exp = now_ms / 1000 + RELAY_PASS_SECS;
+        let joiner = wire::relay::issue(&r.key, sid, wire::relay::JOINER, exp);
+        let host = wire::relay::issue(&r.key, sid, wire::relay::HOST, exp);
+        Some((json!({"addr": r.addr, "token": joiner}), json!({"addr": r.addr, "token": host})))
     }
 
     /// Milliseconds since the Unix epoch.
@@ -288,13 +316,19 @@ async fn join(
     }
     let host = json!({"candidates": room.ann.candidates, "nat": room.ann.nat});
     let key = wire::listing_id(&j.public_key).expect("checked key");
-    let pending = PendingJoin { join_id: String::new(), key, name: j.name, version: j.version, candidates: j.candidates, nat: j.nat, at: now };
+    let (relay, host_relay) = match s.relay_passes(now) {
+        Some((j, h)) => (j, Some(h)),
+        None => (Value::Null, None),
+    };
+    let pending = PendingJoin { join_id: String::new(), key, name: j.name, version: j.version, candidates: j.candidates, nat: j.nat, at: now, relay: host_relay };
     match d.push_join(&game, &id, pending, now) {
-        Ok(join_id) => (
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({"joinId": join_id, "host": host, "punchForSecs": PUNCH_SECS})),
-        )
-            .into_response(),
+        Ok(join_id) => {
+            let mut body = json!({"joinId": join_id, "host": host, "punchForSecs": PUNCH_SECS});
+            if !relay.is_null() {
+                body["relay"] = relay;
+            }
+            ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+        }
         Err(r) => refused(r),
     }
 }
@@ -343,7 +377,13 @@ async fn joins(State(s): State<AppState>, Path((game, id)): Path<(String, String
         if !items.is_empty() || left.is_zero() {
             let items: Vec<Value> = items
                 .into_iter()
-                .map(|j| json!({"joinId": j.join_id, "key": j.key, "name": j.name, "version": j.version, "candidates": j.candidates, "nat": j.nat}))
+                .map(|j| {
+                    let mut v = json!({"joinId": j.join_id, "key": j.key, "name": j.name, "version": j.version, "candidates": j.candidates, "nat": j.nat});
+                    if let Some(r) = j.relay {
+                        v["relay"] = r;
+                    }
+                    v
+                })
                 .collect();
             return ([(header::CACHE_CONTROL, "no-store")], Json(json!({"items": items, "punchForSecs": PUNCH_SECS}))).into_response();
         }

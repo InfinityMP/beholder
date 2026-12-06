@@ -91,6 +91,7 @@ name = "beholder"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "beholder-core",
  "beholder-mkwmp",
  "ed25519-dalek",
@@ -122,6 +123,7 @@ dependencies = [
  "base64",
  "beholder-proto",
  "ed25519-dalek",
+ "getrandom",
  "http-body-util",
  "serde",
  "serde_json",
@@ -152,6 +154,18 @@ dependencies = [
  "base64",
  "ed25519-dalek",
  "serde",
+]
+
+[[package]]
+name = "beholder-relay"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "beholder-client",
+ "beholder-proto",
+ "ed25519-dalek",
+ "getrandom",
+ "tokio",
 ]
 
 [[package]]

@@ -224,3 +224,142 @@ pub fn valid_endpoint(e: &str) -> bool {
         && !labels.last().unwrap().bytes().all(|b| b.is_ascii_digit())
 }
 
+
+/// The relay (docs/API.md §7): Beholder signs a pass per side of a join; the relay forwards UDP
+/// between the two sides of a pass pair, from a port of its own per side, so each game just talks
+/// to `relay-ip:port` as if it were the other player.
+pub mod relay {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
+    use base64::Engine;
+    use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+
+    /// First bytes of every relay control packet (game packets never start with it).
+    pub const MAGIC: &[u8; 4] = b"BHR1";
+    /// side → control port: `MAGIC ALLOC len token`.
+    pub const ALLOC: u8 = 1;
+    /// side → its relay port: `MAGIC BIND len token` (also the keepalive until both sides are bound).
+    pub const BIND: u8 = 2;
+    /// control port → side: `MAGIC ALLOCATED sid(16) port(u16 BE)`.
+    pub const ALLOCATED: u8 = 5;
+    /// relay port → side: `MAGIC STATE sid(16) ready(0|1)`; ready = both sides bound.
+    pub const STATE: u8 = 6;
+    /// relay → side: `MAGIC REFUSED sid(16) code`.
+    pub const REFUSED: u8 = 7;
+    pub const REFUSED_PASS: u8 = 1;
+    pub const REFUSED_FULL: u8 = 2;
+    pub const REFUSED_LIMIT: u8 = 3;
+
+    pub const HOST: u8 = b'h';
+    pub const JOINER: u8 = b'j';
+
+    const DOMAIN: &[u8] = b"beholder-relay-v1\n";
+    const LEN: usize = 16 + 1 + 8 + 64;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Pass {
+        /// The join this pass belongs to; both sides' passes share it.
+        pub sid: [u8; 16],
+        pub role: u8,
+        /// Unix seconds; the relay refuses to allocate or bind past it.
+        pub exp: u64,
+    }
+
+    fn signed(sid: &[u8; 16], role: u8, exp: u64) -> Vec<u8> {
+        let mut m = DOMAIN.to_vec();
+        m.extend_from_slice(sid);
+        m.push(role);
+        m.extend_from_slice(&exp.to_be_bytes());
+        m
+    }
+
+    /// The pass as a token: URL-safe base64 of sid, role, exp and Beholder's signature (119 chars).
+    pub fn issue(key: &SigningKey, sid: [u8; 16], role: u8, exp: u64) -> String {
+        let mut b = Vec::with_capacity(LEN);
+        b.extend_from_slice(&sid);
+        b.push(role);
+        b.extend_from_slice(&exp.to_be_bytes());
+        b.extend_from_slice(&key.sign(&signed(&sid, role, exp)).to_bytes());
+        B64URL.encode(b)
+    }
+
+    fn fields(token: &str) -> Option<(Pass, [u8; 64])> {
+        let b = B64URL.decode(token).ok()?;
+        if b.len() != LEN {
+            return None;
+        }
+        let pass = Pass { sid: b[..16].try_into().ok()?, role: b[16], exp: u64::from_be_bytes(b[17..25].try_into().ok()?) };
+        Some((pass, b[25..].try_into().ok()?))
+    }
+
+    /// The join id inside a token (no check): how a side matches the relay's answers to its passes.
+    pub fn sid(token: &str) -> Option<[u8; 16]> {
+        fields(token).map(|(p, _)| p.sid)
+    }
+
+    /// A pass Beholder signed, for a known role, not expired at `now_secs`.
+    pub fn check(token: &str, beholder: &VerifyingKey, now_secs: u64) -> Option<Pass> {
+        let (p, sig) = fields(token)?;
+        if !(p.role == HOST || p.role == JOINER) || now_secs > p.exp {
+            return None;
+        }
+        beholder.verify(&signed(&p.sid, p.role, p.exp), &Signature::from_bytes(&sig)).ok()?;
+        Some(p)
+    }
+
+    /// `MAGIC kind len token`.
+    pub fn request(kind: u8, token: &str) -> Vec<u8> {
+        let t = &token.as_bytes()[..token.len().min(200)];
+        let mut p = MAGIC.to_vec();
+        p.push(kind);
+        p.push(t.len() as u8);
+        p.extend_from_slice(t);
+        p
+    }
+
+    pub fn parse_request(b: &[u8]) -> Option<(u8, &str)> {
+        if b.len() < 6 || &b[..4] != MAGIC {
+            return None;
+        }
+        let n = b[5] as usize;
+        Some((b[4], std::str::from_utf8(b.get(6..6 + n)?).ok()?))
+    }
+
+    /// `MAGIC kind sid tail`.
+    pub fn reply(kind: u8, sid: &[u8; 16], tail: &[u8]) -> Vec<u8> {
+        let mut p = MAGIC.to_vec();
+        p.push(kind);
+        p.extend_from_slice(sid);
+        p.extend_from_slice(tail);
+        p
+    }
+
+    /// `(kind, sid, tail)`.
+    pub fn parse_reply(b: &[u8]) -> Option<(u8, [u8; 16], &[u8])> {
+        if b.len() < 21 || &b[..4] != MAGIC {
+            return None;
+        }
+        Some((b[4], b[5..21].try_into().ok()?, &b[21..]))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn passes_round_trip_and_reject_tampering() {
+            let k = SigningKey::from_bytes(&[7; 32]);
+            let t = issue(&k, [1; 16], JOINER, 1_000);
+            assert_eq!(t.len(), 119);
+            assert_eq!(check(&t, &k.verifying_key(), 999), Some(Pass { sid: [1; 16], role: JOINER, exp: 1_000 }));
+            assert_eq!(sid(&t), Some([1; 16]));
+            assert_eq!(check(&t, &k.verifying_key(), 1_001), None, "expired");
+            assert_eq!(check(&t, &SigningKey::from_bytes(&[8; 32]).verifying_key(), 0), None, "other key");
+            let mut b = B64URL.decode(&t).unwrap();
+            b[16] = HOST;
+            assert_eq!(check(&B64URL.encode(b), &k.verifying_key(), 0), None, "role swapped");
+            let r = request(BIND, &t);
+            assert_eq!(parse_request(&r), Some((BIND, t.as_str())));
+            assert_eq!(parse_reply(&reply(STATE, &[1; 16], &[1])), Some((STATE, [1; 16], &[1u8][..])));
+        }
+    }
+}

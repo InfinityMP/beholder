@@ -5,10 +5,14 @@
 //! mapped address change) → poll for joins every 1.5 s → probe each joiner's candidates.
 //! Joining: STUN → ask Beholder for an introduction → probe the host's candidates; the first
 //! address that answers is the one the game must use.
+//! Relay: when Beholder has one, every join carries a pass per side. The host opens its side as soon
+//! as it hears of the join; the joiner opens its side only if nothing answered its probes within
+//! 3 s, and then talks to the relay's port as if it were the host (docs/API.md §7).
 
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
+use beholder_proto::relay as rl;
 use beholder_proto::{self as proto, Announce, Meta, Nat};
 use ed25519_dalek::SigningKey;
 
@@ -28,6 +32,11 @@ const ANNOUNCE_SOON_MS: u64 = 1_000;
 const POLL_EVERY_MS: u64 = 1_500;
 const PROBE_EVERY_MS: u64 = 200;
 const PUNCH_MS: u64 = 30_000;
+/// Punching this long without an answer sends the joiner to the relay.
+pub const RELAY_AFTER_MS: u64 = 3_000;
+const RELAY_RESEND_MS: u64 = 500;
+const RELAY_HOST_RESEND_MS: u64 = 1_000;
+const RELAY_GIVE_UP_MS: u64 = 15_000;
 
 pub const STUN_HOSTS: [&str; 2] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
 
@@ -56,12 +65,99 @@ pub enum Job {
     Join { game: String, room: String, body: Vec<u8>, sig: String },
 }
 
+/// A relay pass from Beholder: the relay's control address and this side's token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayPass {
+    pub ctl: SocketAddrV4,
+    pub token: String,
+}
+
+impl RelayPass {
+    /// From Beholder's `{"addr","token"}`.
+    pub fn from_json(v: &serde_json::Value) -> Option<Self> {
+        Some(Self { ctl: v["addr"].as_str()?.parse().ok()?, token: v["token"].as_str()?.to_string() })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct IncomingJoin {
     pub join_id: String,
     pub key: String,
     pub name: String,
     pub candidates: Vec<String>,
+    pub relay: Option<RelayPass>,
+}
+
+/// Beholder's answer to a join.
+#[derive(Debug, Clone)]
+pub struct JoinAnswer {
+    pub join_id: String,
+    pub host: Vec<String>,
+    pub relay: Option<RelayPass>,
+}
+
+/// One side of a relay session: allocate, bind, wait for the other side.
+struct Leg {
+    pass: RelayPass,
+    sid: [u8; 16],
+    port: Option<u16>,
+    resend: u64,
+    next_send: u64,
+    until: u64,
+}
+
+enum LegNews {
+    Ready(SocketAddrV4),
+    Refused(u8),
+}
+
+impl Leg {
+    fn new(pass: RelayPass, resend: u64, now: u64, until: u64) -> Option<Self> {
+        Some(Self { sid: rl::sid(&pass.token)?, pass, port: None, resend, next_send: now, until })
+    }
+
+    fn port_addr(&self) -> Option<SocketAddrV4> {
+        self.port.map(|p| SocketAddrV4::new(*self.pass.ctl.ip(), p))
+    }
+
+    fn step(&mut self, now: u64, out: &mut VecDeque<(Vec<u8>, SocketAddrV4)>) {
+        if now < self.next_send {
+            return;
+        }
+        self.next_send = now + self.resend;
+        match self.port_addr() {
+            None => out.push_back((rl::request(rl::ALLOC, &self.pass.token), self.pass.ctl)),
+            Some(a) => out.push_back((rl::request(rl::BIND, &self.pass.token), a)),
+        }
+    }
+
+    /// A relay packet for this leg (`None` if it isn't one).
+    fn on_reply(&mut self, kind: u8, sid: &[u8; 16], tail: &[u8], from: SocketAddrV4, now: u64, out: &mut VecDeque<(Vec<u8>, SocketAddrV4)>) -> Option<Option<LegNews>> {
+        if *sid != self.sid || *from.ip() != *self.pass.ctl.ip() {
+            return None;
+        }
+        Some(match (kind, tail) {
+            (rl::ALLOCATED, [a, b]) if from == self.pass.ctl => {
+                if self.port.is_none() {
+                    self.port = Some(u16::from_be_bytes([*a, *b]));
+                    self.next_send = 0;
+                    self.step(now, out);
+                }
+                None
+            }
+            (rl::STATE, [1]) if Some(from) == self.port_addr() => Some(LegNews::Ready(from)),
+            (rl::REFUSED, [code]) => Some(LegNews::Refused(*code)),
+            _ => None,
+        })
+    }
+}
+
+fn refusal(code: u8) -> String {
+    match code {
+        rl::REFUSED_FULL => "the relay is full".into(),
+        rl::REFUSED_LIMIT => "too many relay sessions from this address".into(),
+        _ => "the relay refused the pass".into(),
+    }
 }
 
 /// What a job came back with.
@@ -72,7 +168,7 @@ pub enum Done {
     Withdrawn,
     Joins(Result<Vec<IncomingJoin>, String>),
     Rooms(Result<String, String>),
-    Joined(Result<(String, Vec<String>), String>),
+    Joined(Result<JoinAnswer, String>),
 }
 
 #[derive(Default)]
@@ -110,6 +206,8 @@ struct Host {
     meta: Meta,
     port: u16,
     phase: HostPhase,
+    /// Relay sides opened for joiners: (leg, key, name).
+    legs: Vec<(Leg, String, String)>,
     room_id: Option<String>,
     listed: bool,
     next_announce: u64,
@@ -123,7 +221,8 @@ struct Host {
 enum JoinPhase {
     Stun,
     Asking,
-    Punch { token: String, candidates: Vec<SocketAddrV4>, until: u64, next_probe: u64 },
+    Punch { token: String, candidates: Vec<SocketAddrV4>, until: u64, next_probe: u64, relay: Option<RelayPass>, relay_at: u64 },
+    Relay(Leg),
 }
 
 struct Joining {
@@ -177,9 +276,9 @@ fn parse_probe(b: &[u8]) -> Option<(u8, &str)> {
     Some((b[4], std::str::from_utf8(b.get(6..6 + n)?).ok()?))
 }
 
-/// Ours: STUN or a probe (the game should drop it).
+/// Ours: STUN, a probe or a relay control packet (the game should drop it).
 pub fn is_ours(b: &[u8]) -> bool {
-    stun::is_stun(b) || (b.len() >= 4 && &b[..4] == PROBE_MAGIC)
+    stun::is_stun(b) || (b.len() >= 4 && (&b[..4] == PROBE_MAGIC || &b[..4] == rl::MAGIC))
 }
 
 fn v4s(c: &[String]) -> Vec<SocketAddrV4> {
@@ -238,6 +337,7 @@ impl Engine {
             meta,
             port,
             phase: HostPhase::Stun,
+            legs: Vec::new(),
             room_id: None,
             listed: false,
             next_announce: 0,
@@ -361,6 +461,13 @@ impl Engine {
             }
             return true;
         }
+        if let Some((kind, sid, tail)) = rl::parse_reply(b) {
+            self.on_relay(kind, &sid, tail, from, now);
+            return true;
+        }
+        if b.len() >= 4 && &b[..4] == rl::MAGIC {
+            return true;
+        }
         let Some((kind, token)) = parse_probe(b) else { return false };
         let token = token.to_string();
         if kind == PROBE_PING {
@@ -384,6 +491,38 @@ impl Engine {
             }
         }
         true
+    }
+
+    fn on_relay(&mut self, kind: u8, sid: &[u8; 16], tail: &[u8], from: SocketAddrV4, now: u64) {
+        if let Some(j) = &mut self.join {
+            if let JoinPhase::Relay(leg) = &mut j.phase {
+                match leg.on_reply(kind, sid, tail, from, now, &mut self.out) {
+                    Some(Some(LegNews::Ready(addr))) => {
+                        self.join = None;
+                        self.events.push_back(Event::JoinReady { addr });
+                    }
+                    Some(Some(LegNews::Refused(code))) => {
+                        self.join = None;
+                        self.events.push_back(Event::JoinFailed(refusal(code)));
+                    }
+                    _ => {}
+                }
+                return;
+            }
+        }
+        if let Some(h) = &mut self.host {
+            let Some(i) = h.legs.iter().position(|(l, ..)| l.sid == *sid) else { return };
+            match h.legs[i].0.on_reply(kind, sid, tail, from, now, &mut self.out) {
+                Some(Some(LegNews::Ready(addr))) => {
+                    let (_, key, name) = h.legs.remove(i);
+                    self.events.push_back(Event::PeerIncoming { addr, key, name });
+                }
+                Some(Some(LegNews::Refused(_))) => {
+                    h.legs.remove(i);
+                }
+                _ => {}
+            }
+        }
     }
 
     // ── time ────────────────────────────────────────────────────────────────
@@ -479,6 +618,11 @@ impl Engine {
                 jobs.push(Job::PollJoins { game: h.game.clone(), room, key: self.pk.clone(), time, sig });
             }
         }
+        // Keep our relay sides open until the joiner binds its own (or gives up).
+        h.legs.retain(|(l, ..)| now < l.until);
+        for (l, ..) in &mut h.legs {
+            l.step(now, &mut self.out);
+        }
         // Probe every joiner we were told about, from the game socket.
         h.targets.retain(|t| now < t.until);
         for t in &mut h.targets {
@@ -515,9 +659,31 @@ impl Engine {
                 jobs.push(Job::Join { game: j.game.clone(), room: j.room.clone(), body, sig });
                 self.join.as_mut().unwrap().phase = JoinPhase::Asking;
             }
+            JoinPhase::Punch { relay: Some(pass), relay_at, .. } if now >= *relay_at => {
+                let pass = pass.clone();
+                match Leg::new(pass, RELAY_RESEND_MS, now, now + RELAY_GIVE_UP_MS) {
+                    Some(mut leg) => {
+                        leg.step(now, &mut self.out);
+                        self.join.as_mut().unwrap().phase = JoinPhase::Relay(leg);
+                    }
+                    None => {
+                        self.join = None;
+                        self.events.push_back(Event::JoinFailed("bad relay pass".into()));
+                    }
+                }
+            }
             JoinPhase::Punch { until, .. } if now >= *until => {
                 self.join = None;
-                self.events.push_back(Event::JoinFailed("couldn't reach the host (NAT); the relay will help here".into()));
+                self.events.push_back(Event::JoinFailed("couldn't reach the host (NAT), and Beholder has no relay".into()));
+            }
+            JoinPhase::Relay(leg) if now >= leg.until => {
+                self.join = None;
+                self.events.push_back(Event::JoinFailed("the relay didn't connect us to the host".into()));
+            }
+            JoinPhase::Relay(_) => {
+                if let Some(Joining { phase: JoinPhase::Relay(leg), .. }) = &mut self.join {
+                    leg.step(now, &mut self.out);
+                }
             }
             JoinPhase::Punch { next_probe, .. } if now >= *next_probe => {
                 let j = self.join.as_mut().unwrap();
@@ -577,6 +743,9 @@ impl Engine {
                         if h.targets.iter().any(|t| t.token == j.join_id) {
                             continue;
                         }
+                        if let Some(leg) = j.relay.and_then(|p| Leg::new(p, RELAY_HOST_RESEND_MS, now, now + PUNCH_MS)) {
+                            h.legs.push((leg, j.key.clone(), j.name.clone()));
+                        }
                         h.targets.push(Target {
                             token: j.join_id,
                             key: j.key,
@@ -602,13 +771,15 @@ impl Engine {
             Done::Joined(r) => {
                 let Some(j) = &mut self.join else { return };
                 match r {
-                    Ok((token, host)) => {
-                        let candidates = v4s(&host);
-                        if candidates.is_empty() {
+                    Ok(a) => {
+                        let candidates = v4s(&a.host);
+                        if candidates.is_empty() && a.relay.is_none() {
                             self.join = None;
                             self.events.push_back(Event::JoinFailed("the host has no reachable address".into()));
                         } else {
-                            j.phase = JoinPhase::Punch { token, candidates, until: now + PUNCH_MS, next_probe: now };
+                            // Nothing to punch: straight to the relay.
+                            let relay_at = if candidates.is_empty() { now } else { now + RELAY_AFTER_MS };
+                            j.phase = JoinPhase::Punch { token: a.join_id, candidates, until: now + PUNCH_MS, next_probe: now, relay: a.relay, relay_at };
                         }
                     }
                     Err(e) => {
@@ -634,6 +805,7 @@ impl Engine {
             JoinPhase::Stun => "stun",
             JoinPhase::Asking => "asking",
             JoinPhase::Punch { .. } => "punching",
+            JoinPhase::Relay(_) => "relaying",
         });
         serde_json::json!({"host": host, "join": join, "key": self.key_id()}).to_string()
     }
@@ -691,7 +863,7 @@ mod tests {
         let jobs = h.tick(50, 1_800_000_000);
         assert!(matches!(&jobs[0], Job::PollJoins { room, .. } if room == "ROOM"));
         h.done(
-            Done::Joins(Ok(vec![IncomingJoin { join_id: "j1".into(), key: "K".into(), name: "Adam".into(), candidates: vec!["198.51.100.7:40001".into()] }])),
+            Done::Joins(Ok(vec![IncomingJoin { join_id: "j1".into(), key: "K".into(), name: "Adam".into(), candidates: vec!["198.51.100.7:40001".into()], relay: None }])),
             60,
         );
         h.tick(70, 1_800_000_000);
@@ -716,7 +888,7 @@ mod tests {
         answer_stun(&mut j, "198.51.100.7:40001".parse().unwrap(), 20);
         let jobs = j.tick(30, 1_800_000_000);
         assert!(matches!(&jobs[0], Job::Join { room, .. } if room == "ROOM"));
-        j.done(Done::Joined(Ok(("j1".into(), vec!["203.0.113.5:27100".into(), "192.168.1.20:27100".into()]))), 40);
+        j.done(Done::Joined(Ok(JoinAnswer { join_id: "j1".into(), host: vec!["203.0.113.5:27100".into(), "192.168.1.20:27100".into()], relay: None })), 40);
         j.tick(50, 1_800_000_000);
         let sent: Vec<SocketAddrV4> = std::iter::from_fn(|| j.next_send()).map(|(_, to)| to).collect();
         assert_eq!(sent.len(), 2);

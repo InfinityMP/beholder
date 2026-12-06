@@ -25,8 +25,8 @@ extern "C" {
 enum {
     BH_EV_HOSTING = 1,       /* text = room id, name = NAT type ("open"/"restricted"/"symmetric"/"unknown") */
     BH_EV_HOST_ERROR = 2,    /* text = reason (announce failed, no STUN answer...) — keeps retrying */
-    BH_EV_PEER_INCOMING = 3, /* addr = the joiner's address (its HELLO will come from there), key = its install key id, name = its player name */
-    BH_EV_JOIN_READY = 4,    /* addr = the host's address that answered: use exactly this one */
+    BH_EV_PEER_INCOMING = 3, /* addr = the joiner's address (its HELLO will come from there; a relay port if it came through the relay), key = its install key id, name = its player name. Can come twice for one joiner: direct, then relay */
+    BH_EV_JOIN_READY = 4,    /* addr = the host's address that answered, or the relay port standing in for it: use exactly this one */
     BH_EV_JOIN_FAILED = 5,   /* text = reason (INCOMPATIBLE (host runs x), ROOM_FULL, NOT_FOUND, NAT...) */
     BH_EV_ROOMS_UPDATED = 6, /* bh_rooms_get() has the new list */
     BH_EV_ROOMS_FAILED = 7   /* text = reason */
@@ -66,7 +66,7 @@ int  bh_on_packet(const uint8_t *buf, int len, const struct sockaddr_in *from);
 int  bh_next_send(uint8_t *buf, int cap, struct sockaddr_in *to);
 int  bh_poll_event(bh_event *out);
 
-/* {"host":{"state","roomId","nat","players"}|null,"join":"stun"|"asking"|"punching"|null,"key"} */
+/* {"host":{"state","roomId","nat","players"}|null,"join":"stun"|"asking"|"punching"|"relaying"|null,"key"} */
 int  bh_status(char *out, int cap);
 int  bh_key_id(char *out, int cap);
 const char *bh_version(void);

@@ -48,6 +48,8 @@ pub struct PendingJoin {
     pub candidates: Vec<String>,
     pub nat: Nat,
     pub at: u64,
+    /// The host's relay pass for this join (when Beholder has a relay).
+    pub relay: Option<serde_json::Value>,
 }
 
 pub struct Entry {
@@ -246,7 +248,7 @@ mod tests {
     }
 
     fn join() -> PendingJoin {
-        PendingJoin { join_id: String::new(), key: "k".into(), name: "p".into(), version: "1".into(), candidates: vec!["198.51.100.1:5".into()], nat: Nat::Restricted, at: 0 }
+        PendingJoin { join_id: String::new(), key: "k".into(), name: "p".into(), version: "1".into(), candidates: vec!["198.51.100.1:5".into()], nat: Nat::Restricted, at: 0, relay: None }
     }
 
     #[test]

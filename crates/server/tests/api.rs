@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Request, StatusCode};
 use axum::Router;
-use beholder_core::http::{router, AppState};
+use beholder_core::http::{router, AppState, Relay};
 use beholder_core::wire::{self, Announce, Join, Meta, Nat};
 use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt;
@@ -17,9 +17,14 @@ use tower::ServiceExt;
 
 const NOW_S: u64 = 1_800_000_000;
 
+fn relay_key() -> SigningKey {
+    SigningKey::from_bytes(&[11; 32])
+}
+
 fn app() -> Router {
     let t = Arc::new(AtomicU64::new(NOW_S * 1000));
-    let state = AppState::new(beholder::games(), false, Arc::new(move || t.load(Ordering::Relaxed)));
+    let state = AppState::new(beholder::games(), false, Arc::new(move || t.load(Ordering::Relaxed)))
+        .with_relay(Relay { addr: "203.0.113.9:7710".into(), key: relay_key() });
     router(state).layer(MockConnectInfo(SocketAddr::from(([198, 51, 100, 7], 4000))))
 }
 
@@ -164,6 +169,17 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
     assert_eq!(got["items"][0]["candidates"][0], "198.51.100.7:40001");
     assert_eq!(got["items"][0]["name"], "Adam");
     assert_eq!(got["items"][0]["key"], wire::listing_id(&wire::public_key_b64(&joiner)).unwrap().as_str());
+
+    // Both sides got a relay pass for the same session, each for its own role.
+    let rk = relay_key().verifying_key();
+    let pass = |v: &Value| {
+        assert_eq!(v["addr"], "203.0.113.9:7710");
+        wire::relay::check(v["token"].as_str().unwrap(), &rk, NOW_S).expect("valid pass")
+    };
+    let (jp, hp) = (pass(&r["relay"]), pass(&got["items"][0]["relay"]));
+    assert_eq!((jp.role, hp.role), (wire::relay::JOINER, wire::relay::HOST));
+    assert_eq!(jp.sid, hp.sid);
+    assert_eq!(jp.exp, NOW_S + 120);
 
     // Only the host's key may poll.
     let t = NOW_S.to_string();

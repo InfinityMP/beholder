@@ -21,7 +21,8 @@ Beholder is one small Rust service that lists online games for every Infinity pr
 - **`room` listings** are games hosted by a player, usually behind a home router. They are listed
   **without any address**. A joiner asks Beholder for an introduction: Beholder hands each side the
   other's candidates (public address from STUN, LAN address), both punch through their NATs, and
-  the game talks peer to peer. Players whose NAT can't be punched go through the relay.
+  the game talks peer to peer. If punching finds nothing within 3 s, both sides fall back to
+  **beholder-relay**, which forwards the game's own UDP between them (docs/API.md §7).
 - Everything is signed with Ed25519 keys the senders make themselves; nothing is stored on disk;
   nothing but listing counts is logged.
 
@@ -37,15 +38,16 @@ crates/core          the game-agnostic part: listings, signatures, limits, room 
 crates/mkwmp         MKWMP, a builtin game (it also serves MKWMP's v1 API)
 crates/server        the `beholder` binary and games.toml
 crates/client        the game side: a static library with a C ABI (crates/client/include/beholder.h)
+crates/relay         `beholder-relay`: the UDP fallback for players whose NATs won't punch
 ```
 
 ## The client library (for games)
 
 `beholder-client` does everything a game needs to host or join a room: HTTPS to Beholder,
 Ed25519 signing (one key per install, so a room keeps its id), STUN against
-`stun.cloudflare.com` and `stun.l.google.com`, NAT type detection and hole punching. **The game
-keeps its UDP socket**: it gives each received datagram to `bh_on_packet` first (STUN replies and
-`BHP1` probes are ours), sends whatever `bh_next_send` returns, and reacts to `bh_poll_event`
+`stun.cloudflare.com` and `stun.l.google.com`, NAT type detection, hole punching and the relay fallback. **The game
+keeps its UDP socket**: it gives each received datagram to `bh_on_packet` first (STUN replies, `BHP1` probes and
+`BHR1` relay packets are ours), sends whatever `bh_next_send` returns, and reacts to `bh_poll_event`
 (`HOSTING`, `PEER_INCOMING` with the joiner's key, `JOIN_READY` with the exact address to use…).
 All calls are thread-safe; `bh_shutdown` joins the worker thread, so it works in hot-reloaded mods.
 
