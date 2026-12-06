@@ -4,3 +4,6 @@ linker = "tools/zig/cc-linux.sh"
 
 [target.x86_64-pc-windows-gnullvm]
 linker = "tools/zig/cc-windows.sh"
+
+[target.i686-pc-windows-gnullvm]
+linker = "tools/zig/cc-windows-x86.sh"
