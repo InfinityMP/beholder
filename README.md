@@ -34,11 +34,8 @@ mods keep working.
 ```
 crates/proto         the wire format (bodies, rules, signatures), shared by server and client
 crates/core          the game-agnostic part: listings, signatures, limits, room joins, HTTP API
-crates/mkwmp         MKWMP (+ its v1 API)
-crates/forzamp       ForzaMP
-crates/metroidcoop   MetroidCoop
-crates/goldeneyemp   GoldeneyeMP
-crates/server        the `beholder` binary
+crates/mkwmp         MKWMP, a builtin game (it also serves MKWMP's v1 API)
+crates/server        the `beholder` binary and games.toml
 crates/client        the game side: a static library with a C ABI (crates/client/include/beholder.h)
 ```
 
@@ -53,16 +50,24 @@ keeps its UDP socket**: it gives each received datagram to `bh_on_packet` first 
 All calls are thread-safe; `bh_shutdown` joins the worker thread, so it works in hot-reloaded mods.
 
 ```bash
-tools/build-client.sh   # dist/client/{linux-x86_64,windows-x86_64-gnullvm}/libbeholder_client.a + beholder.h
+tools/build-client.sh   # dist/client/: beholder.h, and per platform both
+                        #   a shared library: beholder.dll (+ libbeholder.dll.a) / libbeholder.so
+                        #   a static library: libbeholder_client.a
 ```
 
-Link on Windows (llvm-mingw): `-lunwind -lws2_32 -lbcrypt -lntdll -luserenv -ladvapi32`;
-on Linux: `-lpthread -ldl -lm`. `crates/client/examples/smoke.rs` runs a host and a joiner
+**Shared** (`beholder.dll` / `libbeholder.so`, ~2.5 MB, exports only `bh_*`): ship it next to the
+mod and link against it (or load it at runtime); Beholder fixes then reach every mod by
+replacing one file. Its only dependencies are system DLLs (UCRT, ws2/bcrypt/ntdll) / glibc ≥ 2.30.
+**Static** (`libbeholder_client.a`): one self-contained module, e.g. for mods that hot-reload
+their own DLL. Link on Windows (llvm-mingw) with `-lunwind -lws2_32 -lbcrypt -lntdll -luserenv
+-ladvapi32`, on Linux with `-lpthread -ldl -lm`. `crates/client/examples/smoke.rs` runs a host and a joiner
 through the real C ABI against any Beholder.
 
-Adding a game is one crate implementing `beholder_core::game::Game` (id, title, kind, and
-optionally capacity, version and `meta` rules, version compatibility and extra routes), plus one
-line in `crates/server/src/lib.rs`.
+**Adding a game needs no code**: one `[[game]]` entry in
+[`crates/server/games.toml`](crates/server/games.toml) (id, title, kind, max capacity, version rule,
+allowed `meta` keys), then a redeploy (or point `BEHOLDER_GAMES` at your own file). Only a game
+that needs extra behaviour is a crate implementing `beholder_core::game::Game`, named there with
+`builtin` (MKWMP, for its v1 API).
 
 ## Run it
 

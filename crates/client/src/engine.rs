@@ -226,6 +226,7 @@ impl Engine {
 
     // ── commands ────────────────────────────────────────────────────────────
 
+    #[allow(clippy::too_many_arguments)]
     pub fn host_start(&mut self, game: &str, name: &str, version: &str, capacity: u32, meta: Meta, port: u16, now: u64) {
         self.join = None;
         self.host = Some(Host {

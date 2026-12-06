@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/proto", "crates/core", "crates/mkwmp", "crates/forzamp", "crates/metroidcoop", "crates/goldeneyemp", "crates/server", "crates/client"]
+members = ["crates/proto", "crates/core", "crates/mkwmp", "crates/server", "crates/client"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,9 +12,6 @@ repository = "https://github.com/InfinityMP/beholder"
 beholder-proto = { path = "crates/proto" }
 beholder-core = { path = "crates/core" }
 beholder-mkwmp = { path = "crates/mkwmp" }
-beholder-forzamp = { path = "crates/forzamp" }
-beholder-metroidcoop = { path = "crates/metroidcoop" }
-beholder-goldeneyemp = { path = "crates/goldeneyemp" }
 tokio = { version = "1", features = ["net", "signal", "time", "sync", "macros", "rt-multi-thread"] }
 axum = "0.7"
 serde = { version = "1", features = ["derive"] }

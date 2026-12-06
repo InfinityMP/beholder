@@ -5,7 +5,8 @@ Base URL: `https://beholder.anarqz.dev`. JSON everywhere. Errors are
 
 ## 1. Games
 
-`GET /v2/games` → `{"items":[{"id","title","kind","listed"}]}`
+`GET /v2/games` → `{"items":[{"id","title","kind","listed"}]}`. The games and their rules come
+from `crates/server/games.toml` (or `BEHOLDER_GAMES`):
 
 | id | kind | capacity | `version` | `meta` |
 |---|---|---|---|---|

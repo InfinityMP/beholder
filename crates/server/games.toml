@@ -1,0 +1,40 @@
+# The games Beholder lists (built into the binary; BEHOLDER_GAMES=/path/games.toml replaces it).
+#
+# A new game is one entry: no code. Fields:
+#   id            URL id, 1-24 of [a-z0-9]              (/v2/<id>/...)
+#   title         display name
+#   kind          "server" (dedicated, listed with its endpoint) or "room" (player-hosted, NAT punch)
+#   max_capacity  highest capacity a listing may claim  (default 64)
+#   version       "exact" (joiners must match the host, default) or "any"
+#   [game.meta]   allowed meta keys and their types ("string", "int", "bool"); omit to allow any
+#   builtin       a game implemented in code instead (only "mkwmp": it also serves the v1 API)
+
+[[game]]
+id = "mkwmp"
+builtin = "mkwmp"
+
+[[game]]
+id = "forzamp"
+title = "ForzaMP"
+kind = "server"
+max_capacity = 10000
+
+[[game]]
+id = "metroidcoop"
+title = "MetroidCoop"
+kind = "room"
+max_capacity = 4
+version = "exact"          # the mod's version: packets are size-checked
+[game.meta]
+gameVersion = "string"     # the recompilation's game version, e.g. 2.1.0
+ingame = "bool"            # playing, or at the menu
+
+[[game]]
+id = "goldeneyemp"
+title = "GoldeneyeMP"
+kind = "room"
+max_capacity = 4
+version = "exact"          # the netcode build id: lockstep needs identical builds
+[game.meta]
+mode = "string"
+level = "string"

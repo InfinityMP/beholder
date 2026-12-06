@@ -1,4 +1,4 @@
-# The `beholder` binary: every game crate on one HTTP port.
+# The `beholder` binary: every configured game (games.toml) on one HTTP port.
 [package]
 name = "beholder"
 version.workspace = true
@@ -8,9 +8,7 @@ license.workspace = true
 [dependencies]
 beholder-core.workspace = true
 beholder-mkwmp.workspace = true
-beholder-forzamp.workspace = true
-beholder-metroidcoop.workspace = true
-beholder-goldeneyemp.workspace = true
+toml = "0.8"
 tokio.workspace = true
 
 [dev-dependencies]

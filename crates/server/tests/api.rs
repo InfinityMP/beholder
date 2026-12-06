@@ -183,3 +183,11 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
     let (_, games) = send(&app, get("/v2/games")).await;
     assert_eq!(games["items"].as_array().unwrap().len(), 4);
 }
+
+#[test]
+fn games_config() {
+    let ids: Vec<&str> = beholder::games().iter().map(|g| g.id()).collect();
+    assert_eq!(ids, ["mkwmp", "forzamp", "metroidcoop", "goldeneyemp"]);
+    assert!(beholder::games_from_toml("[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"\n[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"").is_err());
+    assert!(beholder::games_from_toml("[[game]]\nid = \"x\"\nbuiltin = \"nope\"").is_err());
+}

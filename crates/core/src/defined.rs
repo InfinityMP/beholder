@@ -1,0 +1,198 @@
+//! Games defined in configuration (games.toml) instead of code: id, title, kind, capacity, the
+//! version rule and the `meta` keys a listing may carry. Most games need nothing else; a game
+//! with special behaviour (MKWMP's v1 API) is a crate and is named with `builtin`.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+use crate::game::{Game, Kind};
+use crate::wire::{Meta, MetaValue};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KindDef {
+    Server,
+    Room,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionRule {
+    /// Joiners must run exactly the host's version (lockstep, size-checked packets...).
+    #[default]
+    Exact,
+    /// Any version may join (the game sorts it out).
+    Any,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MetaType {
+    String,
+    Int,
+    Bool,
+}
+
+/// One `[[game]]` entry.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GameDef {
+    pub id: String,
+    /// A game implemented in code (e.g. `mkwmp`); every other field is then ignored but `id`.
+    #[serde(default)]
+    pub builtin: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub kind: Option<KindDef>,
+    #[serde(default = "default_capacity")]
+    pub max_capacity: u32,
+    #[serde(default)]
+    pub version: VersionRule,
+    /// Allowed `meta` keys and their types. Absent: any meta within the generic rules.
+    #[serde(default)]
+    pub meta: Option<BTreeMap<String, MetaType>>,
+}
+
+fn default_capacity() -> u32 {
+    64
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GamesFile {
+    #[serde(default)]
+    pub game: Vec<GameDef>,
+}
+
+pub fn id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 24 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// A configured game. The strings are leaked once at start (the trait hands out `&'static str`).
+pub struct Defined {
+    id: &'static str,
+    title: &'static str,
+    kind: Kind,
+    max_capacity: u32,
+    version: VersionRule,
+    meta: Option<BTreeMap<String, MetaType>>,
+}
+
+impl Defined {
+    pub fn new(d: &GameDef) -> Result<Self, String> {
+        if !id_ok(&d.id) {
+            return Err(format!("game id `{}`: 1-24 of [a-z0-9]", d.id));
+        }
+        let kind = match d.kind {
+            Some(KindDef::Server) => Kind::Server,
+            Some(KindDef::Room) => Kind::Room,
+            None => return Err(format!("game `{}`: kind = \"server\" or \"room\"", d.id)),
+        };
+        if d.title.trim().is_empty() || d.title.len() > 48 {
+            return Err(format!("game `{}`: a title of 1-48 chars", d.id));
+        }
+        if d.max_capacity == 0 {
+            return Err(format!("game `{}`: max_capacity ≥ 1", d.id));
+        }
+        if let Some(m) = &d.meta {
+            if m.len() > crate::wire::MAX_META || m.keys().any(|k| k.is_empty() || k.len() > 24 || !k.bytes().all(|b| b.is_ascii_alphanumeric())) {
+                return Err(format!("game `{}`: at most {} meta keys of [A-Za-z0-9]{{1,24}}", d.id, crate::wire::MAX_META));
+            }
+        }
+        Ok(Self {
+            id: Box::leak(d.id.clone().into_boxed_str()),
+            title: Box::leak(d.title.clone().into_boxed_str()),
+            kind,
+            max_capacity: d.max_capacity,
+            version: d.version,
+            meta: d.meta.clone(),
+        })
+    }
+}
+
+impl Game for Defined {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn title(&self) -> &'static str {
+        self.title
+    }
+    fn kind(&self) -> Kind {
+        self.kind
+    }
+    fn max_capacity(&self) -> u32 {
+        self.max_capacity
+    }
+    fn check_meta(&self, meta: &Meta) -> Result<(), &'static str> {
+        let Some(allowed) = &self.meta else { return Ok(()) };
+        for (k, v) in meta {
+            let ok = matches!(
+                (allowed.get(k), v),
+                (Some(MetaType::String), MetaValue::Str(_)) | (Some(MetaType::Int), MetaValue::Int(_)) | (Some(MetaType::Bool), MetaValue::Bool(_))
+            );
+            if !ok {
+                return Err("meta");
+            }
+        }
+        Ok(())
+    }
+    fn compatible(&self, host_version: &str, joiner_version: &str) -> bool {
+        match self.version {
+            VersionRule::Exact => host_version == joiner_version,
+            VersionRule::Any => true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_defined_room_game_checks_its_meta() {
+        let f: GamesFile = toml::from_str(
+            r#"
+            [[game]]
+            id = "metroidcoop"
+            title = "MetroidCoop"
+            kind = "room"
+            max_capacity = 4
+            [game.meta]
+            gameVersion = "string"
+            ingame = "bool"
+            "#,
+        )
+        .unwrap();
+        let g = Defined::new(&f.game[0]).unwrap();
+        assert_eq!((g.id(), g.kind(), g.max_capacity()), ("metroidcoop", Kind::Room, 4));
+        let ok = Meta::from([("ingame".into(), MetaValue::Bool(true))]);
+        assert_eq!(g.check_meta(&ok), Ok(()));
+        let bad = Meta::from([("ingame".into(), MetaValue::Str("yes".into()))]);
+        assert_eq!(g.check_meta(&bad), Err("meta"));
+        assert!(!g.compatible("0.2.0", "0.2.1"));
+    }
+
+    #[test]
+    fn bad_definitions_are_refused() {
+        for t in [
+            r#"[[game]]
+id = "Bad"
+title = "x"
+kind = "room""#,
+            r#"[[game]]
+id = "x"
+title = "x""#,
+            r#"[[game]]
+id = "x"
+title = "x"
+kind = "room"
+max_capacity = 0"#,
+        ] {
+            let f: GamesFile = toml::from_str(t).unwrap();
+            assert!(Defined::new(&f.game[0]).is_err(), "{t}");
+        }
+        assert!(toml::from_str::<GamesFile>("[[game]]\nid = \"x\"\nwhat = 1").is_err());
+    }
+}

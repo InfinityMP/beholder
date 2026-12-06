@@ -1,8 +1,0 @@
-[package]
-name = "beholder-goldeneyemp"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-beholder-core.workspace = true

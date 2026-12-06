@@ -71,7 +71,7 @@ fn main() {
                 let _ = sock.send_to(b"hello from host", from);
             } else if Some(from) == peer {
                 println!("[{role}] OK: two-way game traffic over the punched path");
-                unsafe { bh_shutdown() };
+                bh_shutdown();
                 return;
             }
         }
@@ -108,6 +108,6 @@ fn main() {
         std::thread::sleep(Duration::from_millis(16));
     }
     println!("[{role}] timed out");
-    unsafe { bh_shutdown() };
+    bh_shutdown();
     std::process::exit(if role == "host" { 0 } else { 1 });
 }
