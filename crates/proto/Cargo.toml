@@ -1,0 +1,11 @@
+# Beholder's wire format, without any server dependency: request bodies, field rules, signatures.
+[package]
+name = "beholder-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+ed25519-dalek.workspace = true
+base64.workspace = true

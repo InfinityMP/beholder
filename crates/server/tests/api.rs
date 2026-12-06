@@ -163,6 +163,7 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
     assert_eq!(got["items"][0]["joinId"], r["joinId"]);
     assert_eq!(got["items"][0]["candidates"][0], "198.51.100.7:40001");
     assert_eq!(got["items"][0]["name"], "Adam");
+    assert_eq!(got["items"][0]["key"], wire::listing_id(&wire::public_key_b64(&joiner)).unwrap().as_str());
 
     // Only the host's key may poll.
     let t = NOW_S.to_string();

@@ -1,0 +1,23 @@
+# The game side of Beholder, as a static library with a C ABI (include/beholder.h): host a room,
+# list rooms, join one. The game keeps its UDP socket; this library queues the STUN and punch
+# packets for the game to send and recognises the replies.
+[package]
+name = "beholder-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+beholder-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek.workspace = true
+base64.workspace = true
+getrandom = "0.2"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[dev-dependencies]
+serde_json.workspace = true

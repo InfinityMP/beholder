@@ -7,6 +7,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+beholder-proto.workspace = true
 tokio.workspace = true
 axum.workspace = true
 serde.workspace = true

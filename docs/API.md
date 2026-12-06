@@ -11,7 +11,7 @@ Base URL: `https://beholder.anarqz.dev`. JSON everywhere. Errors are
 |---|---|---|---|---|
 | `mkwmp` | server | ≤ 100000 | release | `queued` (int) |
 | `forzamp` | server | ≤ 10000 | release | free (generic rules) |
-| `metroidcoop` | room | ≤ 4 | mod version, must match to join | `gameVersion` (string) |
+| `metroidcoop` | room | ≤ 4 | mod version, must match to join | `gameVersion` (string), `ingame` (bool) |
 | `goldeneyemp` | room | ≤ 4 | netcode build id, must match to join | `mode`, `level` (strings) |
 
 ## 2. Signatures
@@ -70,7 +70,9 @@ Generic rules: `publicKey` base64 (32 bytes); `name` 1-48 chars, no control char
    `409 INCOMPATIBLE` (with `hostVersion`), `409 ROOM_FULL`, `404 NOT_FOUND`.
 2. **Host**, always while its room is open: `GET /v2/<game>/rooms/<id>/joins?wait=25` with headers
    `Beholder-Key`, `Beholder-Time`, `Beholder-Signature`. The request is held until a join arrives
-   (or `wait` runs out, max 25 s) → `200 {"items":[{"joinId","name","version","candidates","nat"}],"punchForSecs":30}`.
+   (or `wait` runs out, max 25 s) → `200 {"items":[{"joinId","key","name","version","candidates","nat"}],"punchForSecs":30}`.
+   `key` is the joiner's key id (stable per install when the client keeps its key): ban by it
+   rather than by IP, which a whole household or CGNAT shares.
    Joins are delivered once and dropped after 30 s; only the room's key may poll (`403 NOT_YOURS`).
 3. **Both** send small UDP probes from their game socket to every candidate of the other side, every
    200 ms, for up to `punchForSecs`. The first probe answered wins; the game then uses that address.

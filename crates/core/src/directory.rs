@@ -41,6 +41,8 @@ pub enum Op {
 #[derive(Debug, Clone)]
 pub struct PendingJoin {
     pub join_id: String,
+    /// The joiner's listing id (its key, URL-safe): stable per install, so a host can ban by it.
+    pub key: String,
     pub name: String,
     pub version: String,
     pub candidates: Vec<String>,
@@ -244,7 +246,7 @@ mod tests {
     }
 
     fn join() -> PendingJoin {
-        PendingJoin { join_id: String::new(), name: "p".into(), version: "1".into(), candidates: vec!["198.51.100.1:5".into()], nat: Nat::Restricted, at: 0 }
+        PendingJoin { join_id: String::new(), key: "k".into(), name: "p".into(), version: "1".into(), candidates: vec!["198.51.100.1:5".into()], nat: Nat::Restricted, at: 0 }
     }
 
     #[test]

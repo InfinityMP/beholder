@@ -287,7 +287,8 @@ async fn join(
         return error(StatusCode::CONFLICT, "ROOM_FULL", "the room is full");
     }
     let host = json!({"candidates": room.ann.candidates, "nat": room.ann.nat});
-    let pending = PendingJoin { join_id: String::new(), name: j.name, version: j.version, candidates: j.candidates, nat: j.nat, at: now };
+    let key = wire::listing_id(&j.public_key).expect("checked key");
+    let pending = PendingJoin { join_id: String::new(), key, name: j.name, version: j.version, candidates: j.candidates, nat: j.nat, at: now };
     match d.push_join(&game, &id, pending, now) {
         Ok(join_id) => (
             [(header::CACHE_CONTROL, "no-store")],
@@ -342,7 +343,7 @@ async fn joins(State(s): State<AppState>, Path((game, id)): Path<(String, String
         if !items.is_empty() || left.is_zero() {
             let items: Vec<Value> = items
                 .into_iter()
-                .map(|j| json!({"joinId": j.join_id, "name": j.name, "version": j.version, "candidates": j.candidates, "nat": j.nat}))
+                .map(|j| json!({"joinId": j.join_id, "key": j.key, "name": j.name, "version": j.version, "candidates": j.candidates, "nat": j.nat}))
                 .collect();
             return ([(header::CACHE_CONTROL, "no-store")], Json(json!({"items": items, "punchForSecs": PUNCH_SECS}))).into_response();
         }

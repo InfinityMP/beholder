@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/mkwmp", "crates/forzamp", "crates/metroidcoop", "crates/goldeneyemp", "crates/server"]
+members = ["crates/proto", "crates/core", "crates/mkwmp", "crates/forzamp", "crates/metroidcoop", "crates/goldeneyemp", "crates/server", "crates/client"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,6 +9,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/InfinityMP/beholder"
 
 [workspace.dependencies]
+beholder-proto = { path = "crates/proto" }
 beholder-core = { path = "crates/core" }
 beholder-mkwmp = { path = "crates/mkwmp" }
 beholder-forzamp = { path = "crates/forzamp" }
@@ -24,3 +25,5 @@ base64 = "0.22"
 [profile.release]
 strip = true
 lto = true
+# The client is linked into game modules: never unwind across the C ABI.
+panic = "abort"

@@ -32,13 +32,33 @@ mods keep working.
 ## Layout
 
 ```
+crates/proto         the wire format (bodies, rules, signatures), shared by server and client
 crates/core          the game-agnostic part: listings, signatures, limits, room joins, HTTP API
 crates/mkwmp         MKWMP (+ its v1 API)
 crates/forzamp       ForzaMP
 crates/metroidcoop   MetroidCoop
 crates/goldeneyemp   GoldeneyeMP
 crates/server        the `beholder` binary
+crates/client        the game side: a static library with a C ABI (crates/client/include/beholder.h)
 ```
+
+## The client library (for games)
+
+`beholder-client` does everything a game needs to host or join a room: HTTPS to Beholder,
+Ed25519 signing (one key per install, so a room keeps its id), STUN against
+`stun.cloudflare.com` and `stun.l.google.com`, NAT type detection and hole punching. **The game
+keeps its UDP socket**: it gives each received datagram to `bh_on_packet` first (STUN replies and
+`BHP1` probes are ours), sends whatever `bh_next_send` returns, and reacts to `bh_poll_event`
+(`HOSTING`, `PEER_INCOMING` with the joiner's key, `JOIN_READY` with the exact address to use…).
+All calls are thread-safe; `bh_shutdown` joins the worker thread, so it works in hot-reloaded mods.
+
+```bash
+tools/build-client.sh   # dist/client/{linux-x86_64,windows-x86_64-gnullvm}/libbeholder_client.a + beholder.h
+```
+
+Link on Windows (llvm-mingw): `-lunwind -lws2_32 -lbcrypt -lntdll -luserenv -ladvapi32`;
+on Linux: `-lpthread -ldl -lm`. `crates/client/examples/smoke.rs` runs a host and a joiner
+through the real C ABI against any Beholder.
 
 Adding a game is one crate implementing `beholder_core::game::Game` (id, title, kind, and
 optionally capacity, version and `meta` rules, version compatibility and extra routes), plus one
