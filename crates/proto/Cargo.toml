@@ -3,7 +3,8 @@
 name = "beholder-proto"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# MIT, unlike the server: games ship this library (LICENSE-MIT).
+license = "MIT"
 
 [dependencies]
 serde.workspace = true

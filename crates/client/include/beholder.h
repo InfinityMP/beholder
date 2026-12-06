@@ -7,7 +7,7 @@
  * Every function is safe from any thread. Link the static library plus, on Windows,
  * unwind ws2_32 bcrypt ntdll userenv advapi32 (llvm-mingw), or -lpthread -ldl -lm on Linux.
  *
- * License: GPL-3.0-or-later. */
+ * License: MIT (LICENSE-MIT in InfinityMP/beholder). Third-party notices: THIRD_PARTY_NOTICES.txt. */
 #ifndef BEHOLDER_H
 #define BEHOLDER_H
 

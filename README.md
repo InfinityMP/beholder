@@ -85,4 +85,7 @@ only behind a Cloudflare tunnel, where every TCP peer is the tunnel.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+- **The game side**, `crates/client` and `crates/proto` (what games link or ship as
+  `beholder.dll` / `libbeholder.so`): **MIT**, see [LICENSE-MIT](LICENSE-MIT). A game of any
+  licence can bundle it; ship `THIRD_PARTY_NOTICES.txt` from the release next to it.
+- **Everything else** (the server, the relay, MKWMP's crate): GPL-3.0-or-later, see [LICENSE](LICENSE).

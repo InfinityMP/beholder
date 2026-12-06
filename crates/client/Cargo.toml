@@ -5,7 +5,8 @@
 name = "beholder-client"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# MIT, unlike the server: games ship this library (LICENSE-MIT).
+license = "MIT"
 
 [lib]
 # staticlib: linked into a mod; cdylib: shipped next to it as beholder.dll / libbeholder.so.

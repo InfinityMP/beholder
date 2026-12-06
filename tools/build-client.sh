@@ -22,5 +22,6 @@ mkdir -p "$out/windows-x86-gnullvm"
 cp target/i686-pc-windows-gnullvm/release/beholder_client.dll "$out/windows-x86-gnullvm/beholder.dll"
 cp target/i686-pc-windows-gnullvm/release/libbeholder_client.dll.a "$out/windows-x86-gnullvm/libbeholder.dll.a"
 cp target/i686-pc-windows-gnullvm/release/libbeholder_client.a "$out/windows-x86-gnullvm/"
-cp crates/client/include/beholder.h "$out/"
+cp crates/client/include/beholder.h LICENSE-MIT "$out/"
+python3 tools/third-party-notices.py i686-pc-windows-gnullvm x86_64-pc-windows-gnullvm x86_64-unknown-linux-gnu > "$out/THIRD_PARTY_NOTICES.txt"
 ls -la "$out"/*/
