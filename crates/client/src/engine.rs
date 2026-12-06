@@ -251,6 +251,8 @@ pub struct Engine {
     withdraw: Option<(String, u64)>,
     /// Unix seconds, for `issuedAt` (the worker passes the wall clock next to the monotonic one).
     unix: u64,
+    /// Joins go straight to the relay, without punching (testing the relay on one machine).
+    pub force_relay: bool,
 }
 
 fn rand12() -> [u8; 12] {
@@ -308,6 +310,7 @@ impl Engine {
             rooms_json: String::new(),
             withdraw: None,
             unix: 0,
+            force_relay: false,
         }
     }
 
@@ -772,7 +775,7 @@ impl Engine {
                 let Some(j) = &mut self.join else { return };
                 match r {
                     Ok(a) => {
-                        let candidates = v4s(&a.host);
+                        let candidates = if self.force_relay && a.relay.is_some() { Vec::new() } else { v4s(&a.host) };
                         if candidates.is_empty() && a.relay.is_none() {
                             self.join = None;
                             self.events.push_back(Event::JoinFailed("the host has no reachable address".into()));
@@ -898,6 +901,22 @@ mod tests {
         assert_eq!(parse_probe(&j.next_send().unwrap().0), Some((PROBE_PONG, "j1")));
         // Unrelated game packets pass through.
         assert!(!j.on_packet(b"DMC?....", "192.168.1.20:27100".parse().unwrap(), 70));
+    }
+
+    #[test]
+    fn forced_relay_skips_punching() {
+        let mut j = engine(4);
+        j.force_relay = true;
+        j.join_start("goldeneyemp", "ROOM", "1", "N", 40001, 0);
+        j.tick(10, 1_800_000_000);
+        answer_stun(&mut j, "198.51.100.7:40001".parse().unwrap(), 20);
+        j.tick(30, 1_800_000_000);
+        let token = rl::issue(&SigningKey::from_bytes(&[9; 32]), [1; 16], rl::JOINER, 1_800_000_100);
+        let relay = Some(RelayPass { ctl: "203.0.113.9:7710".parse().unwrap(), token: token.clone() });
+        j.done(Done::Joined(Ok(JoinAnswer { join_id: "j1".into(), host: vec!["203.0.113.5:27100".into()], relay })), 40);
+        j.tick(50, 1_800_000_000);
+        let sent: Vec<_> = std::iter::from_fn(|| j.next_send()).collect();
+        assert_eq!(sent, vec![(rl::request(rl::ALLOC, &token), "203.0.113.9:7710".parse().unwrap())], "no probes, straight to the relay");
     }
 
     #[test]

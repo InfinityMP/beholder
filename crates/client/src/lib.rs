@@ -305,7 +305,10 @@ pub unsafe extern "C" fn bh_init(data_dir: *const c_char, base_url: *const c_cha
     }
     let dir = cstr(data_dir).unwrap_or(".");
     let base = cstr(base_url).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_URL).trim_end_matches('/').to_string();
-    *lock() = Some(Global { engine: Engine::new(load_key(dir)), base_url: base, epoch: Instant::now() });
+    let mut engine = Engine::new(load_key(dir));
+    // Testing: BEHOLDER_FORCE_RELAY=1 makes this side's joins skip punching and use the relay.
+    engine.force_relay = std::env::var("BEHOLDER_FORCE_RELAY").is_ok_and(|v| v == "1");
+    *lock() = Some(Global { engine, base_url: base, epoch: Instant::now() });
     STOP.store(false, Ordering::Release);
     match std::thread::Builder::new().name("beholder".into()).spawn(worker) {
         Ok(h) => {
