@@ -154,7 +154,7 @@ async fn announce(State(s): State<AppState>, ConnectInfo(peer): ConnectInfo<Sock
         return rejected(r);
     }
     let id = wire::listing_id(&a.public_key).expect("checked key");
-    match s.dir().announce(ID, &id, &a.to_v2(), &ip, now) {
+    match s.dir().announce(ID, &id, &a.to_v2(), false, &ip, now) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(r) => refused(r),
     }

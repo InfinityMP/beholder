@@ -13,7 +13,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::directory::{Directory, Entry, Op, PendingJoin, Refusal, TTL_MS};
+use crate::directory::{Directory, Entry, Op, PendingJoin, Refusal, ROOM_TTL_MS, TTL_MS};
 use crate::game::{Game, Kind};
 use crate::time::rfc3339;
 use crate::wire::{self, Announce, Join, Reject, Withdraw, MAX_BODY};
@@ -197,10 +197,12 @@ async fn announce(State(s): State<AppState>, Path(game): Path<String>, ConnectIn
         return rejected(r);
     }
     let id = wire::listing_id(&a.public_key).expect("checked key");
-    match s.dir().announce(&game, &id, &a, &ip, now) {
+    let room = g.kind() == Kind::Room;
+    let ttl = if room { ROOM_TTL_MS } else { TTL_MS };
+    match s.dir().announce(&game, &id, &a, room, &ip, now) {
         Ok(()) => (
             [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({"id": id, "ttlSecs": TTL_MS / 1000, "announceEverySecs": ANNOUNCE_EVERY_SECS})),
+            Json(json!({"id": id, "ttlSecs": ttl / 1000, "announceEverySecs": ANNOUNCE_EVERY_SECS})),
         )
             .into_response(),
         Err(r) => refused(r),
@@ -306,7 +308,9 @@ async fn join(
         return rejected(r);
     }
     let mut d = s.dir();
-    let Some(room) = d.get(&game, &id, now) else { return refused(Refusal::NotFound) };
+    let Some(room) = d.get(&game, &id, now) else {
+        return error(StatusCode::NOT_FOUND, "NOT_FOUND", "the room is no longer online");
+    };
     if !g.compatible(&room.ann.version, &j.version) {
         let body = json!({"error": {"code": "INCOMPATIBLE", "message": "the host runs another version", "hostVersion": room.ann.version}});
         return (StatusCode::CONFLICT, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response();

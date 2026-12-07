@@ -9,8 +9,14 @@ use tokio::sync::Notify;
 use crate::limits::{Counters, Limit, MINUTE};
 use crate::wire::{Announce, Nat};
 
-/// A listing whose last announce is older than this is gone.
+/// A server listing whose last announce is older than this is gone.
 pub const TTL_MS: u64 = 90_000;
+/// A room checks in with each announce and each signed join poll (the client polls every 1.5 s).
+/// After this long without a check-in it is hidden from the list and refuses joins; a check-in
+/// brings it back.
+pub const ROOM_STALE_MS: u64 = 30_000;
+/// After this long without a check-in a room is gone.
+pub const ROOM_TTL_MS: u64 = 60_000;
 /// Listings kept for one game, and for all of them.
 pub const MAX_PER_GAME: usize = 500;
 pub const MAX_TOTAL: usize = 2_000;
@@ -52,11 +58,29 @@ pub struct PendingJoin {
     pub relay: Option<serde_json::Value>,
 }
 
+impl Entry {
+    fn age(&self, now: u64) -> u64 {
+        now.saturating_sub(self.last_seen)
+    }
+
+    /// Kept at all: not past its time to live.
+    fn kept(&self, now: u64) -> bool {
+        self.age(now) <= if self.room { ROOM_TTL_MS } else { TTL_MS }
+    }
+
+    /// Shown in the list and open to joins: rooms only while they keep checking in.
+    pub fn live(&self, now: u64) -> bool {
+        !self.room || self.age(now) <= ROOM_STALE_MS
+    }
+}
+
 pub struct Entry {
     pub id: String,
     pub ann: Announce,
     pub first_seen: u64,
     pub last_seen: u64,
+    /// A room (player-hosted, checks in by polling) rather than a server.
+    room: bool,
     ip: String,
     joins: VecDeque<PendingJoin>,
     notify: Arc<Notify>,
@@ -99,8 +123,9 @@ impl Directory {
         self.counters.take(&format!("{tag}ip:{ip}"), per_ip, now).map_err(Refusal::RateLimited)
     }
 
-    /// A verified announce under listing `id` (from [`crate::wire::listing_id`]).
-    pub fn announce(&mut self, game: &str, id: &str, a: &Announce, ip: &str, now: u64) -> Result<(), Refusal> {
+    /// A verified announce under listing `id` (from [`crate::wire::listing_id`]); `room` for a
+    /// room game's listing.
+    pub fn announce(&mut self, game: &str, id: &str, a: &Announce, room: bool, ip: &str, now: u64) -> Result<(), Refusal> {
         self.counters.take(&format!("key:{}", a.public_key), ANNOUNCE_PER_KEY, now).map_err(Refusal::RateLimited)?;
         self.expire(now);
         let k = (game.to_string(), id.to_string());
@@ -111,6 +136,7 @@ impl Directory {
             Some(e) => {
                 e.ann = a.clone();
                 e.last_seen = now;
+                e.room = room;
                 e.ip = ip.to_string();
                 Ok(())
             }
@@ -127,6 +153,7 @@ impl Directory {
                     ann: a.clone(),
                     first_seen: now,
                     last_seen: now,
+                    room,
                     ip: ip.to_string(),
                     joins: VecDeque::new(),
                     notify: Arc::new(Notify::new()),
@@ -152,10 +179,10 @@ impl Directory {
         }
     }
 
-    /// Live listings of `game`, most players first, then by name.
+    /// Live listings of `game` (stale rooms left out), most players first, then by name.
     pub fn list(&mut self, game: &str, now: u64) -> Vec<&Entry> {
         self.expire(now);
-        let mut v: Vec<&Entry> = self.entries.iter().filter(|((g, _), _)| g == game).map(|(_, e)| e).collect();
+        let mut v: Vec<&Entry> = self.entries.iter().filter(|((g, _), e)| g == game && e.live(now)).map(|(_, e)| e).collect();
         v.sort_by(|a, b| b.ann.players.cmp(&a.ann.players).then_with(|| a.ann.name.to_lowercase().cmp(&b.ann.name.to_lowercase())));
         v
     }
@@ -172,9 +199,10 @@ impl Directory {
         self.entries.is_empty()
     }
 
+    /// A live listing (a stale room is `None`, as if gone).
     pub fn get(&mut self, game: &str, id: &str, now: u64) -> Option<&Entry> {
         self.expire(now);
-        self.entries.get(&(game.to_string(), id.to_string()))
+        self.entries.get(&(game.to_string(), id.to_string())).filter(|e| e.live(now))
     }
 
     /// Queue a (verified, compatible) join for the room's host. Returns the join id.
@@ -208,12 +236,14 @@ impl Directory {
         if e.ann.public_key != public_key {
             return Err(Refusal::NotYours);
         }
+        // The host's signed poll is its check-in.
+        e.last_seen = e.last_seen.max(now);
         e.joins.retain(|x| now.saturating_sub(x.at) <= JOIN_TTL_MS);
         Ok((e.joins.drain(..).collect(), e.notify.clone()))
     }
 
     fn expire(&mut self, now: u64) {
-        self.entries.retain(|_, e| now.saturating_sub(e.last_seen) <= TTL_MS);
+        self.entries.retain(|_, e| e.kept(now));
     }
 
     /// Drop expired listings and idle counters (the server runs this every few seconds).
@@ -256,15 +286,15 @@ mod tests {
         let mut d = Directory::default();
         let (i1, a1) = ann(1, 100, 1);
         let (i2, a2) = ann(2, 100, 3);
-        d.announce("g", &i1, &a1, "1.1.1.1", 0).unwrap();
-        d.announce("g", &i2, &a2, "2.2.2.2", 0).unwrap();
-        d.announce("h", &i1, &a1, "1.1.1.1", 0).unwrap();
+        d.announce("g", &i1, &a1, false, "1.1.1.1", 0).unwrap();
+        d.announce("g", &i2, &a2, false, "2.2.2.2", 0).unwrap();
+        d.announce("h", &i1, &a1, false, "1.1.1.1", 0).unwrap();
         assert_eq!(d.list("g", 1).iter().map(|e| e.ann.players).collect::<Vec<_>>(), vec![3, 1]);
         assert_eq!(d.count("h"), 1);
         let (_, a1b) = ann(1, 130, 1);
-        d.announce("g", &i1, &a1b, "1.1.1.1", 60_000).unwrap();
+        d.announce("g", &i1, &a1b, false, "1.1.1.1", 60_000).unwrap();
         assert_eq!(d.list("g", TTL_MS + 1).len(), 1);
-        assert_eq!(d.announce("g", &i1, &a1, "1.1.1.1", 60_001), Err(Refusal::Replayed));
+        assert_eq!(d.announce("g", &i1, &a1, false, "1.1.1.1", 60_001), Err(Refusal::Replayed));
         assert_eq!(d.withdraw("g", &i1, 129), Err(Refusal::Replayed));
         d.withdraw("g", &i1, 131).unwrap();
         assert!(d.list("g", 60_002).is_empty());
@@ -275,18 +305,18 @@ mod tests {
         let mut d = Directory::default();
         for s in 1..=MAX_KEYS_PER_IP as u8 {
             let (i, a) = ann(s, 1, 0);
-            d.announce("g", &i, &a, "1.1.1.1", 0).unwrap();
+            d.announce("g", &i, &a, false, "1.1.1.1", 0).unwrap();
         }
         let (i, a) = ann(99, 1, 0);
-        assert_eq!(d.announce("g", &i, &a, "1.1.1.1", 0), Err(Refusal::TooManyKeys));
-        assert!(d.announce("h", &i, &a, "1.1.1.1", 0).is_ok());
+        assert_eq!(d.announce("g", &i, &a, false, "1.1.1.1", 0), Err(Refusal::TooManyKeys));
+        assert!(d.announce("h", &i, &a, false, "1.1.1.1", 0).is_ok());
     }
 
     #[test]
     fn joins_reach_only_the_owner_and_expire() {
         let mut d = Directory::default();
         let (i, a) = ann(1, 1, 1);
-        d.announce("g", &i, &a, "1.1.1.1", 0).unwrap();
+        d.announce("g", &i, &a, true, "1.1.1.1", 0).unwrap();
         assert_eq!(d.push_join("g", "nope", join(), 0), Err(Refusal::NotFound));
         let jid = d.push_join("g", &i, join(), 1_000).unwrap();
         let other = public_key_b64(&SigningKey::from_bytes(&[2; 32]));
@@ -297,5 +327,29 @@ mod tests {
         assert!(d.take_joins("g", &i, &a.public_key, 2_000).unwrap().0.is_empty());
         d.push_join("g", &i, join(), 3_000).unwrap();
         assert!(d.take_joins("g", &i, &a.public_key, 3_000 + JOIN_TTL_MS + 1).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn rooms_go_stale_without_check_ins_and_come_back() {
+        let mut d = Directory::default();
+        let (i, a) = ann(1, 1, 1);
+        d.announce("g", &i, &a, true, "1.1.1.1", 0).unwrap();
+        // Polls keep it live between announces.
+        d.take_joins("g", &i, &a.public_key, 25_000).unwrap();
+        assert_eq!(d.list("g", 50_000).len(), 1);
+        // Quiet past ROOM_STALE_MS: hidden, refuses joins, still there for its host.
+        assert!(d.list("g", 25_000 + ROOM_STALE_MS + 1).is_empty());
+        assert!(d.get("g", &i, 25_000 + ROOM_STALE_MS + 1).is_none());
+        d.take_joins("g", &i, &a.public_key, 25_000 + ROOM_STALE_MS + 2).unwrap();
+        let back = 25_000 + ROOM_STALE_MS + 2;
+        assert_eq!(d.list("g", back).len(), 1);
+        // Quiet past ROOM_TTL_MS: gone.
+        assert!(d.list("g", back + ROOM_TTL_MS + 1).is_empty());
+        assert!(matches!(d.take_joins("g", &i, &a.public_key, back + ROOM_TTL_MS + 1), Err(Refusal::NotFound)));
+        // A server keeps its 90 s.
+        let (j, b) = ann(2, 1, 1);
+        d.announce("g", &j, &b, false, "2.2.2.2", 0).unwrap();
+        assert_eq!(d.list("g", TTL_MS).len(), 1);
+        assert!(d.list("g", TTL_MS + 1).is_empty());
     }
 }

@@ -322,7 +322,7 @@ pub unsafe extern "C" fn bh_init(data_dir: *const c_char, base_url: *const c_cha
     }
 }
 
-/// Stop: withdraws nothing (a listing expires by itself in 90 s), stops and joins the worker
+/// Stop: withdraws nothing (a room leaves the list 30 s after its last check-in), stops and joins the worker
 /// (up to one in-flight request, ≤ 8 s) and frees everything. Safe to call twice.
 #[no_mangle]
 pub extern "C" fn bh_shutdown() {

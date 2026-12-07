@@ -40,7 +40,10 @@ Generic rules: `publicKey` base64 (32 bytes); `name` 1-48 chars, no control char
 
 ## 3. Announce, withdraw, list
 
-`POST /v2/<game>/announce`, every 30 s while open (a listing expires 90 s after its last announce):
+`POST /v2/<game>/announce`, every 30 s while open. A server listing expires 90 s after its last
+announce. A room also checks in with every signed join poll (§4): after 30 s without a check-in it
+leaves the list and joins to it get `404 NOT_FOUND`, a check-in brings it back, and after 60 s it
+is gone.
 
 ```json
 {"publicKey":"…","issuedAt":1800000000,"name":"Samus","region":"sa-east","version":"0.2.0",
