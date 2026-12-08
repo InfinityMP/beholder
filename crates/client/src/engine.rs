@@ -603,6 +603,7 @@ impl Engine {
                     capacity: h.capacity,
                     meta: h.meta.clone(),
                     endpoint: None,
+                    identity: None,
                     candidates,
                     nat: Some(nat),
                 };

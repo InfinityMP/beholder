@@ -30,6 +30,9 @@ pub fn check_announce(a: &Announce, game: &dyn Game) -> Result<(), Reject> {
             if !a.endpoint.as_deref().is_some_and(valid_endpoint) {
                 return Err(Reject::Invalid("endpoint"));
             }
+            if a.identity.as_deref().is_some_and(|i| !valid_endpoint(i)) {
+                return Err(Reject::Invalid("identity"));
+            }
             if !a.candidates.is_empty() || a.nat.is_some() {
                 return Err(Reject::Invalid("candidates"));
             }
@@ -37,6 +40,9 @@ pub fn check_announce(a: &Announce, game: &dyn Game) -> Result<(), Reject> {
         Kind::Room => {
             if a.endpoint.is_some() {
                 return Err(Reject::Invalid("endpoint"));
+            }
+            if a.identity.is_some() {
+                return Err(Reject::Invalid("identity"));
             }
             if !candidates_ok(&a.candidates) {
                 return Err(Reject::Invalid("candidates"));
@@ -95,6 +101,7 @@ mod tests {
             capacity: 4,
             meta: Meta::from([("map".into(), MetaValue::Str("Artaria".into()))]),
             endpoint: None,
+            identity: None,
             candidates: vec!["203.0.113.5:27100".into(), "192.168.1.20:27100".into()],
             nat: Some(Nat::Restricted),
         }
@@ -130,6 +137,38 @@ mod tests {
         let mut a = room();
         a.meta.insert("bad key".into(), MetaValue::Int(1));
         assert_eq!(check_announce(&a, &Room), Err(Reject::Invalid("meta")));
+        let mut a = room();
+        a.identity = Some("https://id.example.net".into());
+        assert_eq!(check_announce(&a, &Room), Err(Reject::Invalid("identity")));
+    }
+
+    struct Server;
+    impl Game for Server {
+        fn id(&self) -> &'static str {
+            "server"
+        }
+        fn title(&self) -> &'static str {
+            "Server"
+        }
+        fn kind(&self) -> Kind {
+            Kind::Server
+        }
+        fn max_capacity(&self) -> u32 {
+            100
+        }
+    }
+
+    #[test]
+    fn a_server_may_name_its_identity_provider() {
+        let mut a = room();
+        (a.candidates, a.nat, a.endpoint) = (vec![], None, Some("https://play.example.net:8000".into()));
+        assert_eq!(check_announce(&a, &Server), Ok(()));
+        a.identity = Some("https://id.example.net:7999".into());
+        assert_eq!(check_announce(&a, &Server), Ok(()));
+        for bad in ["https://id.example.net/", "http://192.168.1.5:7999", "https://localhost", "id.example.net"] {
+            a.identity = Some(bad.into());
+            assert_eq!(check_announce(&a, &Server), Err(Reject::Invalid("identity")), "{bad}");
+        }
     }
 
     #[test]

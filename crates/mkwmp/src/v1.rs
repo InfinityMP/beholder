@@ -114,6 +114,7 @@ impl Announce {
             capacity: self.capacity,
             meta: Meta::from([("queued".to_string(), MetaValue::Int(i64::from(self.queued)))]),
             endpoint: Some(self.endpoint.clone()),
+            identity: None,
             candidates: Vec::new(),
             nat: None,
         }

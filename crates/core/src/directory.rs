@@ -271,6 +271,7 @@ mod tests {
             capacity: 4,
             meta: Meta::new(),
             endpoint: None,
+            identity: None,
             candidates: vec!["203.0.113.5:1".into()],
             nat: Some(Nat::Open),
         };

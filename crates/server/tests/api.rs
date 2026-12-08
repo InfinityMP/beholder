@@ -102,6 +102,7 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
         capacity: 4,
         meta: Meta::new(),
         endpoint: None,
+        identity: None,
         candidates: vec!["203.0.113.5:27100".into(), "192.168.1.20:27100".into()],
         nat: Some(Nat::Restricted),
     };
@@ -197,13 +198,61 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
     assert_eq!(st, StatusCode::NO_CONTENT);
     assert_eq!(send(&app, get("/v2/metroidcoop/listings")).await.1["items"].as_array().unwrap().len(), 0);
     let (_, games) = send(&app, get("/v2/games")).await;
-    assert_eq!(games["items"].as_array().unwrap().len(), 4);
+    assert_eq!(games["items"].as_array().unwrap().len(), 5);
+}
+
+/// The body an NPLN seat server sends (NobodyPlaysLonelyNow rust/seat/src/announce.rs), plus `identity` when given.
+fn npln_announce(key: &SigningKey, endpoint: &str, identity: Option<&str>) -> Vec<u8> {
+    let mut v = serde_json::json!({
+        "publicKey": wire::public_key_b64(key),
+        "issuedAt": NOW_S,
+        "name": "INFINITY OFFICIAL",
+        "region": "sa-east",
+        "version": "0.1.1",
+        "players": 3,
+        "capacity": 50,
+        "meta": {"queued": 0},
+        "endpoint": endpoint,
+    });
+    if let Some(i) = identity {
+        v["identity"] = Value::from(i);
+    }
+    serde_json::to_vec(&v).unwrap()
+}
+
+#[tokio::test]
+async fn one_server_lists_several_games_with_its_identity_provider() {
+    let app = app();
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let idp = "https://id.example.net:7999";
+    for (game, endpoint) in [("mkwmp", "https://play.example.net:8000"), ("starfoxmp", "https://play.example.net:8001")] {
+        let body = npln_announce(&key, endpoint, Some(idp));
+        let (st, r) = send(&app, post(&format!("/v2/{game}/announce"), body.clone(), Some(wire::sign(&key, "announce", game, "", &body)))).await;
+        assert_eq!(st, StatusCode::OK, "{game}: {r}");
+        let (_, list) = send(&app, get(&format!("/v2/{game}/listings"))).await;
+        let item = &list["items"][0];
+        assert_eq!((item["name"].as_str(), item["endpoint"].as_str(), item["identity"].as_str()), (Some("INFINITY OFFICIAL"), Some(endpoint), Some(idp)), "{game}");
+    }
+
+    // A server without an Identity Provider is listed without the field, as before.
+    let other = SigningKey::from_bytes(&[8; 32]);
+    let body = npln_announce(&other, "https://sf.example.net", None);
+    let (st, _) = send(&app, post("/v2/starfoxmp/announce", body.clone(), Some(wire::sign(&other, "announce", "starfoxmp", "", &body)))).await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, list) = send(&app, get("/v2/starfoxmp/listings")).await;
+    let plain = list["items"].as_array().unwrap().iter().find(|i| i["endpoint"] == "https://sf.example.net").expect("listed");
+    assert!(plain.get("identity").is_none(), "{plain}");
+
+    // An identity that is not a public http(s)://host[:port] is refused.
+    let body = npln_announce(&other, "https://sf.example.net", Some("http://192.168.1.5:7999"));
+    let (st, r) = send(&app, post("/v2/starfoxmp/announce", body.clone(), Some(wire::sign(&other, "announce", "starfoxmp", "", &body)))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{r}");
 }
 
 #[test]
 fn games_config() {
     let ids: Vec<&str> = beholder::games().iter().map(|g| g.id()).collect();
-    assert_eq!(ids, ["mkwmp", "forzamp", "metroidcoop", "goldeneyemp"]);
+    assert_eq!(ids, ["mkwmp", "starfoxmp", "forzamp", "metroidcoop", "goldeneyemp"]);
     assert!(beholder::games_from_toml("[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"\n[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"").is_err());
     assert!(beholder::games_from_toml("[[game]]\nid = \"x\"\nbuiltin = \"nope\"").is_err());
 }

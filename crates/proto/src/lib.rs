@@ -67,6 +67,11 @@ pub struct Announce {
     /// Server games: `http(s)://host[:port]`, public.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    /// Server games, optional: `http(s)://host[:port]` of the Identity Provider the server trusts
+    /// (gamertags, PINs, friends); the mod signs in there before it takes a seat. Absent: the
+    /// server keeps its own accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
     /// Room games: the host's game socket as `ip:port`, public (STUN) and LAN.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<String>,

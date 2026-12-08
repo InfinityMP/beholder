@@ -14,6 +14,14 @@ id = "mkwmp"
 builtin = "mkwmp"
 
 [[game]]
+id = "starfoxmp"
+title = "StarFoxMP"
+kind = "server"
+max_capacity = 100000      # a seat server's players across its lobbies, as MKWMP
+[game.meta]
+queued = "int"             # players waiting for a seat (the NPLN seat server sends it)
+
+[[game]]
 id = "forzamp"
 title = "ForzaMP"
 kind = "server"

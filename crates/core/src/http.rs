@@ -255,6 +255,9 @@ pub fn listing_json(kind: Kind, e: &Entry) -> Value {
         Kind::Server => {
             v["publicKey"] = json!(a.public_key);
             v["endpoint"] = json!(a.endpoint);
+            if let Some(identity) = &a.identity {
+                v["identity"] = json!(identity);
+            }
         }
         Kind::Room => v["nat"] = json!(a.nat),
     }

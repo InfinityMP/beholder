@@ -52,7 +52,10 @@ is gone.
 ```
 
 - `server` games send `"endpoint":"https://host[:port]"` (public DNS name or public IPv4, no path)
-  and no `candidates`/`nat`.
+  and no `candidates`/`nat`. A server that signs its players in with an Identity Provider
+  (gamertags, PINs, friends) may send `"identity":"https://host[:port]"`, same rules as `endpoint`;
+  without it the server keeps its own accounts. One server hosting several games announces once
+  per game, each with that game's `endpoint`. Room games send no `identity`.
 - `room` games send `candidates` (1-4 `ip:port` / `[v6]:port` of the game socket: the STUN-mapped
   public address and the LAN address) and `nat`: `open` (no punching needed: public, UPnP or a
   forwarded port), `restricted` (same mapped port to every peer: punchable), `symmetric` (needs the
@@ -63,8 +66,8 @@ is gone.
 `POST /v2/<game>/withdraw` `{"publicKey","issuedAt"}` → `204` (the host closed the room).
 
 `GET /v2/<game>/listings` → `{"game","kind","items":[…]}`, most players first. Each item has
-`id, name, region, version, players, capacity, meta, firstSeen, lastSeen`, plus `publicKey` and
-`endpoint` for servers, or `nat` for rooms. **Rooms never show their candidates.**
+`id, name, region, version, players, capacity, meta, firstSeen, lastSeen`, plus `publicKey`,
+`endpoint` and (when announced) `identity` for servers, or `nat` for rooms. **Rooms never show their candidates.**
 
 ## 4. Joining a room
 
