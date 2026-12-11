@@ -173,7 +173,7 @@ async fn servers(State(s): State<AppState>, ConnectInfo(peer): ConnectInfo<Socke
             .into_iter()
             .map(|e| Listing {
                 public_key: e.ann.public_key.clone(),
-                name: e.ann.name.clone(),
+                name: e.name.clone(),
                 endpoint: e.ann.endpoint.clone().unwrap_or_default(),
                 region: e.ann.region.clone(),
                 version: e.ann.version.clone(),

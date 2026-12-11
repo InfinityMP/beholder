@@ -1,12 +1,13 @@
 //! Listings, room join mailboxes and every limit, in memory. One mutex guards it all: each call
 //! is a few hash lookups (signatures are checked before the lock is taken).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use tokio::sync::Notify;
 
 use crate::limits::{Counters, Limit, MINUTE};
+use crate::policy::Policy;
 use crate::wire::{Announce, Nat};
 
 /// A server listing whose last announce is older than this is gone.
@@ -77,6 +78,8 @@ impl Entry {
 pub struct Entry {
     pub id: String,
     pub ann: Announce,
+    /// The name the lists show: the announced one, or [`crate::policy::COMMUNITY_NAME`] under the policy.
+    pub name: String,
     pub first_seen: u64,
     pub last_seen: u64,
     /// A room (player-hosted, checks in by polling) rather than a server.
@@ -101,6 +104,8 @@ pub enum Refusal {
     NotFound,
     /// 403: the listing belongs to another key.
     NotYours,
+    /// 403: the policy bans this listing.
+    Banned,
 }
 
 #[derive(Default)]
@@ -109,6 +114,9 @@ pub struct Directory {
     entries: HashMap<(String, String), Entry>,
     counters: Counters,
     next_join: u64,
+    policy: Policy,
+    /// Banned listings already logged (one line each until the policy changes).
+    banned_logged: HashSet<String>,
 }
 
 impl Directory {
@@ -123,18 +131,50 @@ impl Directory {
         self.counters.take(&format!("{tag}ip:{ip}"), per_ip, now).map_err(Refusal::RateLimited)
     }
 
+    /// Apply a new policy: banned listings go now, the rest get their names under it.
+    pub fn set_policy(&mut self, policy: Policy) {
+        self.entries.retain(|_, e| {
+            let banned = policy.banned(&e.id, &e.ip, e.ann.endpoint.as_deref());
+            if banned {
+                e.notify.notify_one();
+            }
+            !banned
+        });
+        for e in self.entries.values_mut() {
+            e.name = policy.shown_name(&e.ann.name, e.room, &e.ip).to_string();
+        }
+        self.policy = policy;
+        self.banned_logged.clear();
+    }
+
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
     /// A verified announce under listing `id` (from [`crate::wire::listing_id`]); `room` for a
     /// room game's listing.
     pub fn announce(&mut self, game: &str, id: &str, a: &Announce, room: bool, ip: &str, now: u64) -> Result<(), Refusal> {
         self.counters.take(&format!("key:{}", a.public_key), ANNOUNCE_PER_KEY, now).map_err(Refusal::RateLimited)?;
         self.expire(now);
         let k = (game.to_string(), id.to_string());
+        if self.policy.banned(id, ip, a.endpoint.as_deref()) {
+            if let Some(e) = self.entries.remove(&k) {
+                e.notify.notify_one();
+            }
+            if self.banned_logged.insert(id.to_string()) {
+                // The operator's own ban: its listing id is what the policy file holds.
+                println!("beholder: {game}: refused banned listing {id}");
+            }
+            return Err(Refusal::Banned);
+        }
+        let name = self.policy.shown_name(&a.name, room, ip).to_string();
         let from_ip = self.entries.iter().filter(|((g, _), e)| g == game && e.ip == ip).count();
         match self.entries.get_mut(&k) {
             Some(e) if a.issued_at < e.ann.issued_at => Err(Refusal::Replayed),
             Some(e) if e.ip != ip && from_ip >= MAX_KEYS_PER_IP => Err(Refusal::TooManyKeys),
             Some(e) => {
                 e.ann = a.clone();
+                e.name = name;
                 e.last_seen = now;
                 e.room = room;
                 e.ip = ip.to_string();
@@ -148,9 +188,19 @@ impl Directory {
                 if in_game >= MAX_PER_GAME || self.entries.len() >= MAX_TOTAL {
                     return Err(Refusal::Full);
                 }
+                if !room {
+                    // A new server, for the operator deciding what to ban (its address is public anyway).
+                    println!(
+                        "beholder: {game}: new server {id} {:?} at {} (version {})",
+                        a.name,
+                        a.endpoint.as_deref().unwrap_or("-"),
+                        a.version
+                    );
+                }
                 let e = Entry {
                     id: id.to_string(),
                     ann: a.clone(),
+                    name,
                     first_seen: now,
                     last_seen: now,
                     room,
@@ -179,11 +229,11 @@ impl Directory {
         }
     }
 
-    /// Live listings of `game` (stale rooms left out), most players first, then by name.
+    /// Live listings of `game` (stale rooms left out), most players first, then by shown name.
     pub fn list(&mut self, game: &str, now: u64) -> Vec<&Entry> {
         self.expire(now);
         let mut v: Vec<&Entry> = self.entries.iter().filter(|((g, _), e)| g == game && e.live(now)).map(|(_, e)| e).collect();
-        v.sort_by(|a, b| b.ann.players.cmp(&a.ann.players).then_with(|| a.ann.name.to_lowercase().cmp(&b.ann.name.to_lowercase())));
+        v.sort_by(|a, b| b.ann.players.cmp(&a.ann.players).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         v
     }
 
@@ -299,6 +349,37 @@ mod tests {
         assert_eq!(d.withdraw("g", &i1, 129), Err(Refusal::Replayed));
         d.withdraw("g", &i1, 131).unwrap();
         assert!(d.list("g", 60_002).is_empty());
+    }
+
+    #[test]
+    fn the_policy_bans_listings_and_names_community_servers() {
+        let mut d = Directory::default();
+        let (official, a1) = ann(1, 100, 5);
+        let (community, a2) = ann(2, 100, 1);
+        let (room, a3) = ann(3, 100, 2);
+        d.announce("g", &official, &a1, false, "203.0.113.5", 0).unwrap();
+        d.announce("g", &community, &a2, false, "198.51.100.20", 0).unwrap();
+        d.announce("r", &room, &a3, true, "198.51.100.30", 0).unwrap();
+        assert_eq!(d.list("g", 1).iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Room 1", "Room 2"], "no policy");
+
+        let policy = |bans: &str| {
+            Policy::from_toml(&format!("hide_community_names = true\nofficial_addresses = [\"203.0.113.5\"]\n{bans}")).unwrap()
+        };
+        d.set_policy(policy(""));
+        assert_eq!(d.list("g", 1).iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Room 1", crate::policy::COMMUNITY_NAME]);
+        assert_eq!(d.list("g", 1)[1].ann.name, "Room 2", "the announced name is kept, not shown");
+        assert_eq!(d.list("r", 1)[0].name, "Room 3", "rooms keep their names");
+
+        // A ban takes a listed server off at once, and refuses it from then on (by address or by key).
+        d.set_policy(policy("[[ban]]\naddress = \"198.51.100.20\""));
+        assert_eq!(d.list("g", 2).len(), 1);
+        let (_, again) = ann(2, 101, 1);
+        assert_eq!(d.announce("g", &community, &again, false, "198.51.100.20", 3), Err(Refusal::Banned));
+        d.set_policy(policy(&format!("[[ban]]\nkey = \"{community}\"")));
+        assert_eq!(d.announce("g", &community, &again, false, "192.0.2.9", 4), Err(Refusal::Banned), "moved");
+        d.set_policy(policy(""));
+        d.announce("g", &community, &again, false, "192.0.2.9", 5).unwrap();
+        assert_eq!(d.list("g", 6).len(), 2, "lifted");
     }
 
     #[test]

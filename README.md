@@ -82,6 +82,12 @@ BEHOLDER_BIND=127.0.0.1:7100 cargo run -p beholder
 `BEHOLDER_TRUST_CF_CONNECTING_IP=true` makes the per-address limits use `CF-Connecting-IP`: set it
 only behind a Cloudflare tunnel, where every TCP peer is the tunnel.
 
+`BEHOLDER_POLICY=/etc/beholder/policy.toml` is the operator's policy: banned listings (by the address
+they announce from, their endpoint's host, or their key), and the addresses the operator's own servers
+announce from. With `hide_community_names = true`, every other server is listed as "Community server".
+Beholder re-reads the file within 10 s of a change; a bad edit keeps the last good policy. The format
+is in `crates/core/src/policy.rs`.
+
 `cargo test` runs the unit tests and the end-to-end API tests (`crates/server/tests/api.rs`).
 
 ## License

@@ -102,6 +102,13 @@ Per minute: 12 announces per key, 60 announces and 60 lists per address, 20 join
 2000 in all. Past a limit: `429 RATE_LIMITED` with `Retry-After`, `403 TOO_MANY_LISTINGS` or
 `503 DIRECTORY_FULL`.
 
+## 5a. Operator policy
+
+An operator may ban listings (`BEHOLDER_POLICY`): a banned listing's announces get
+`403 BANNED`, and it is never listed. With `hide_community_names`, a server not announced from one
+of the operator's own addresses is listed with the name `Community server` (v2 and v1); rooms keep
+their names. Clients should show `name` as given.
+
 ## 6. MKWMP v1
 
 `POST /beholder/v1/announce` and `GET /beholder/v1/servers` are unchanged from MKWMP's

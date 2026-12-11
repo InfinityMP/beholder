@@ -152,6 +152,7 @@ pub fn refused(r: Refusal) -> Response {
         }
         Refusal::NotFound => error(StatusCode::NOT_FOUND, "NOT_FOUND", "no such listing (it expired or was withdrawn)"),
         Refusal::NotYours => error(StatusCode::FORBIDDEN, "NOT_YOURS", "this listing belongs to another key"),
+        Refusal::Banned => error(StatusCode::FORBIDDEN, "BANNED", "Beholder doesn't list this server"),
     }
 }
 
@@ -246,7 +247,7 @@ pub fn listing_json(kind: Kind, e: &Entry) -> Value {
     let a = &e.ann;
     let mut v = json!({
         "id": e.id,
-        "name": a.name,
+        "name": e.name,
         "region": a.region,
         "version": a.version,
         "players": a.players,

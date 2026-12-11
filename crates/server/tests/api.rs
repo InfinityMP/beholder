@@ -329,3 +329,55 @@ fn games_config() {
     // An alias may not be another game's id.
     assert!(beholder::games_from_toml("[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"\naliases = [\"b\"]\n[[game]]\nid = \"b\"\ntitle = \"B\"\nkind = \"room\"").is_err());
 }
+
+/// The operator's policy: servers not announced from an official address are listed as "Community server" on v2 and
+/// v1 alike, and a banned server is refused and never listed.
+#[tokio::test]
+async fn the_policy_hides_community_names_and_bans_servers() {
+    use beholder_core::policy::Policy;
+    let t = Arc::new(AtomicU64::new(NOW_S * 1000));
+    let state = AppState::new(beholder::games(), false, Arc::new(move || t.load(Ordering::Relaxed)));
+    let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([198, 51, 100, 7], 4000))));
+    let policy = |extra: &str| Policy::from_toml(&format!("hide_community_names = true\nofficial_addresses = [\"203.0.113.5\"]\n{extra}")).unwrap();
+    state.dir().set_policy(policy(""));
+
+    let key = SigningKey::from_bytes(&[21; 32]);
+    let body = npln_announce(&key, "http://play.example.net:7000", None);
+    let sig = wire::sign(&key, "announce", "mkwmp", "", &body);
+    let (st, _) = send(&app, post("/v2/mkwmp/announce", body.clone(), Some(sig.clone()))).await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
+    assert_eq!(v2["items"][0]["name"], "Community server", "it calls itself INFINITY OFFICIAL");
+    let (_, v1) = send(&app, get("/beholder/v1/servers")).await;
+    assert_eq!(v1["items"][0]["name"], "Community server");
+
+    // From the official address, the same server keeps its name.
+    state.dir().set_policy(Policy::from_toml("hide_community_names = true\nofficial_addresses = [\"198.51.100.7\"]").unwrap());
+    let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
+    assert_eq!(v2["items"][0]["name"], "INFINITY OFFICIAL");
+
+    // Banned by the address it announces from: gone at once, and refused on v2 and v1.
+    state.dir().set_policy(policy("[[ban]]\naddress = \"198.51.100.7\""));
+    assert_eq!(send(&app, get("/v2/mkwmp/listings")).await.1["items"].as_array().unwrap().len(), 0);
+    let (st, err) = send(&app, post("/v2/mkwmp/announce", body, Some(sig))).await;
+    assert_eq!((st, err["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("BANNED")));
+    let v1a = beholder_mkwmp::v1::Announce::signed(
+        &key,
+        beholder_mkwmp::v1::Announce {
+            kind: "server".into(),
+            public_key: String::new(),
+            endpoint: "https://mkw.example.net".into(),
+            name: "Renamed".into(),
+            region: "eu-west".into(),
+            version: "2.0.4".into(),
+            capacity: 50,
+            seated: 1,
+            queued: 0,
+            issued_at: NOW_S,
+            signature: String::new(),
+        },
+    );
+    let (st, _) = send(&app, post("/beholder/v1/announce", serde_json::to_vec(&v1a).unwrap(), None)).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "the same sender over v1");
+    assert_eq!(send(&app, get("/beholder/v1/servers")).await.1["items"].as_array().unwrap().len(), 0);
+}

@@ -4,9 +4,13 @@
 //! (`true` only behind a Cloudflare tunnel), `BEHOLDER_GAMES` (a games.toml replacing the built-in one),
 //! `BEHOLDER_RELAY_ADDR` (`ip:port` of beholder-relay's control socket) with `BEHOLDER_RELAY_KEY_FILE`
 //! (the pass-signing seed `beholder-relay keygen` wrote) or `BEHOLDER_RELAY_KEY` (that seed inline):
-//! both or neither.
+//! both or neither. `BEHOLDER_POLICY`: the operator's policy file (bans, official addresses, community
+//! names; see `beholder_core::policy`), re-read within 10 s of a change; a bad edit keeps the last good one.
+
+use std::time::Duration;
 
 use beholder_core::http::{serve, system_clock, AppState, Relay};
+use beholder_core::policy::Policy;
 
 fn fail(e: &str) -> ! {
     eprintln!("beholder: {e}");
@@ -46,8 +50,44 @@ async fn main() {
         (Err(_), Err(_)) => {}
         _ => fail("set both BEHOLDER_RELAY_ADDR and BEHOLDER_RELAY_KEY(_FILE), or neither"),
     }
+    if let Ok(path) = std::env::var("BEHOLDER_POLICY") {
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+        let policy = Policy::from_toml(&text).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+        eprintln!("beholder: policy {path}: {}", policy.summary());
+        state.dir().set_policy(policy);
+        tokio::spawn(watch_policy(path, text, state.clone()));
+    }
     if let Err(e) = serve(&bind, state).await {
         eprintln!("beholder: {e}");
         std::process::exit(1);
+    }
+}
+
+/// Re-read the policy file every 10 s; apply it when its text changes and it parses.
+async fn watch_policy(path: String, mut last: String, state: AppState) {
+    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    loop {
+        tick.tick().await;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                if !last.is_empty() {
+                    eprintln!("beholder: policy {path}: {e}; keeping the last one");
+                    last.clear();
+                }
+                continue;
+            }
+        };
+        if text == last {
+            continue;
+        }
+        match Policy::from_toml(&text) {
+            Ok(p) => {
+                eprintln!("beholder: policy {path} changed: {}", p.summary());
+                state.dir().set_policy(p);
+            }
+            Err(e) => eprintln!("beholder: policy {path}: {e}; keeping the last one"),
+        }
+        last = text;
     }
 }
