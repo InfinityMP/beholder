@@ -41,7 +41,7 @@ ingame = "bool"            # playing, or at the menu
 
 [[game]]
 id = "goldeneyemp"
-title = "GoldeneyeMP"
+title = "SpyAgentMP"
 kind = "room"
 max_capacity = 4
 version = "exact"          # the netcode build id: lockstep needs identical builds

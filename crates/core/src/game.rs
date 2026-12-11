@@ -8,7 +8,7 @@ pub enum Kind {
     /// A dedicated server with a public endpoint (MKWMP, ForzaMP). Listed with its endpoint;
     /// players connect to it directly.
     Server,
-    /// A game hosted by a player, usually behind a home router (MetroidCoop, GoldeneyeMP).
+    /// A game hosted by a player, usually behind a home router (BountyHunterMP, SpyAgentMP).
     /// Listed without any address; a joiner asks Beholder to introduce it to the host, and the
     /// two punch through their NATs (or meet at the relay).
     Room,

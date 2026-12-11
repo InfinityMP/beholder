@@ -16,7 +16,7 @@ Beholder is one small Rust service that lists online games for every Infinity pr
 | [SpaceAnimalsMP](https://github.com/InfinityMP/SpaceAnimalsMP) | `server` | dedicated seat servers announce their public endpoint |
 | [ForzaMP](https://github.com/InfinityMP/InfinityHorizon) | `server` | self-hosted nodes announce their public endpoint |
 | [BountyHunterMP](https://github.com/InfinityMP/BountyHunterMP) | `room` | a player presses **Host**; others pick the room and punch through |
-| GoldeneyeMP | `room` | same as BountyHunterMP |
+| SpyAgentMP | `room` | same as BountyHunterMP |
 
 - **`server` listings** carry an endpoint; players connect to it directly.
 - **`room` listings** are games hosted by a player, usually behind a home router. They are listed

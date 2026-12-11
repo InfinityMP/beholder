@@ -70,20 +70,20 @@ async fn symmetric_players_meet_through_the_relay() {
     let mut host = engine(1);
     let mut joiner = engine(2);
 
-    host.host_start("goldeneyemp", "Bond", "b1", 4, Meta::new(), ha.port(), 0);
+    host.host_start("goldeneyemp", "Agent", "b1", 4, Meta::new(), ha.port(), 0);
     pump(&mut host, &hs, 10);
     host.done(
         Done::Joins(Ok(vec![IncomingJoin {
             join_id: "j1".into(),
             key: "K".into(),
-            name: "Natalya".into(),
+            name: "Analyst".into(),
             // Dead both ways: neither side can reach the other directly.
             candidates: vec!["127.0.0.1:9".into()],
             relay: Some(pass(ctl, &key, sid, rl::HOST)),
         }])),
         20,
     );
-    joiner.join_start("goldeneyemp", "ROOM", "b1", "Natalya", ja.port(), 0);
+    joiner.join_start("goldeneyemp", "ROOM", "b1", "Analyst", ja.port(), 0);
     pump(&mut joiner, &js, 10);
     // The host's only candidate is a dead port: punching can't work.
     joiner.done(Done::Joined(Ok(JoinAnswer { join_id: "j1".into(), host: vec!["127.0.0.1:9".into()], relay: Some(pass(ctl, &key, sid, rl::JOINER)) })), 20);
@@ -106,7 +106,7 @@ async fn symmetric_players_meet_through_the_relay() {
         }
         while let Some(ev) = host.next_event() {
             if let Event::PeerIncoming { addr, key, name, relay: true } = ev {
-                assert_eq!((key.as_str(), name.as_str()), ("K", "Natalya"));
+                assert_eq!((key.as_str(), name.as_str()), ("K", "Analyst"));
                 incoming = Some(addr);
             }
         }
