@@ -88,6 +88,32 @@ async fn mkwmp_v1_and_v2_list_the_same_servers() {
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
+/// MKWRecompMP's new id is an alias of the builtin mkwmp: a v2 announce through it is the same server list, which
+/// the v1 API (released 2.0.x mods and servers) lists too.
+#[tokio::test]
+async fn the_builtin_mkwmp_takes_its_alias_and_v1_lists_it() {
+    let app = app();
+    let key = SigningKey::from_bytes(&[23; 32]);
+    let body = npln_announce(&key, "https://mkw-new.example.net", None);
+    let (st, _) = send(&app, post("/v2/mkwrecompmp/announce", body.clone(), Some(wire::sign(&key, "announce", "mkwmp", "", &body)))).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "signed over the other id");
+    let (st, r) = send(&app, post("/v2/mkwrecompmp/announce", body.clone(), Some(wire::sign(&key, "announce", "mkwrecompmp", "", &body)))).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    for game in ["mkwmp", "mkwrecompmp"] {
+        let (_, list) = send(&app, get(&format!("/v2/{game}/listings"))).await;
+        assert_eq!((list["game"].as_str(), list["kind"].as_str()), (Some(game), Some("server")));
+        assert_eq!(list["items"][0]["endpoint"], "https://mkw-new.example.net", "{game}");
+    }
+    let (st, v1) = send(&app, get("/beholder/v1/servers")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v1["items"][0]["endpoint"], "https://mkw-new.example.net");
+    let (_, games) = send(&app, get("/v2/games")).await;
+    let items = games["items"].as_array().unwrap();
+    assert_eq!(items.len(), 5);
+    let m = items.iter().find(|g| g["id"] == "mkwmp").unwrap();
+    assert_eq!((m["title"].as_str(), m["aliases"][0].as_str(), m["listed"].as_u64()), (Some("MKWRecompMP"), Some("mkwrecompmp"), Some(1)));
+}
+
 #[tokio::test]
 async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
     let app = app();
@@ -295,6 +321,11 @@ fn games_config() {
     assert_eq!(ids, ["mkwmp", "starfoxmp", "forzamp", "metroidcoop", "goldeneyemp"]);
     assert!(beholder::games_from_toml("[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"\n[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"").is_err());
     assert!(beholder::games_from_toml("[[game]]\nid = \"x\"\nbuiltin = \"nope\"").is_err());
+    // A builtin's aliases are checked as a defined game's, and may not be another game's id either.
+    assert!(beholder::games_from_toml("[[game]]\nid = \"mkwmp\"\nbuiltin = \"mkwmp\"\naliases = [\"Bad-Id\"]").is_err());
+    assert!(beholder::games_from_toml("[[game]]\nid = \"mkwmp\"\nbuiltin = \"mkwmp\"\naliases = [\"mkwmp\"]").is_err());
+    assert!(beholder::games_from_toml("[[game]]\nid = \"mkwmp\"\nbuiltin = \"mkwmp\"\naliases = [\"b\"]\n[[game]]\nid = \"b\"\ntitle = \"B\"\nkind = \"room\"").is_err());
+    assert_eq!(beholder::games_from_toml("[[game]]\nid = \"mkwmp\"\nbuiltin = \"mkwmp\"").unwrap()[0].aliases().len(), 0);
     // An alias may not be another game's id.
     assert!(beholder::games_from_toml("[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"\naliases = [\"b\"]\n[[game]]\nid = \"b\"\ntitle = \"B\"\nkind = \"room\"").is_err());
 }

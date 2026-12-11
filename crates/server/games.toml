@@ -8,11 +8,12 @@
 #   max_capacity  highest capacity a listing may claim  (default 64)
 #   version       "exact" (joiners must match the host, default) or "any"
 #   [game.meta]   allowed meta keys and their types ("string", "int", "bool"); omit to allow any
-#   builtin       a game implemented in code instead (only "mkwmp": it also serves the v1 API)
+#   builtin       a game implemented in code instead (only "mkwmp": it also serves the v1 API); takes aliases
 
 [[game]]
 id = "mkwmp"
 builtin = "mkwmp"
+aliases = ["mkwrecompmp"]  # the mod's id since its rename (2026-12-11); 2.0.x mods and servers say mkwmp. v1 unchanged
 
 [[game]]
 id = "starfoxmp"
