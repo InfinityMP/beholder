@@ -4,6 +4,7 @@
 #   id            URL id, 1-24 of [a-z0-9]              (/v2/<id>/...)
 #   title         display name
 #   kind          "server" (dedicated, listed with its endpoint) or "room" (player-hosted, NAT punch)
+#   aliases       more URL ids for the same game and list, e.g. after a rename (signatures over the id sent)
 #   max_capacity  highest capacity a listing may claim  (default 64)
 #   version       "exact" (joiners must match the host, default) or "any"
 #   [game.meta]   allowed meta keys and their types ("string", "int", "bool"); omit to allow any
@@ -16,6 +17,7 @@ builtin = "mkwmp"
 [[game]]
 id = "starfoxmp"
 title = "SpaceAnimalsMP"
+aliases = ["spaceanimalsmp"]  # the mod's id since its rename (2026-12-11); 0.3.0 and older servers say starfoxmp
 kind = "server"
 max_capacity = 100000      # a seat server's players across its lobbies, as MKWMP
 [game.meta]

@@ -44,6 +44,9 @@ pub struct GameDef {
     pub builtin: Option<String>,
     #[serde(default)]
     pub title: String,
+    /// More URL ids for this game, e.g. its new id after a rename (or the old one). Same list.
+    #[serde(default)]
+    pub aliases: Vec<String>,
     #[serde(default)]
     pub kind: Option<KindDef>,
     #[serde(default = "default_capacity")]
@@ -74,6 +77,7 @@ pub fn id_ok(id: &str) -> bool {
 pub struct Defined {
     id: &'static str,
     title: &'static str,
+    aliases: Vec<&'static str>,
     kind: Kind,
     max_capacity: u32,
     version: VersionRule,
@@ -96,6 +100,9 @@ impl Defined {
         if d.max_capacity == 0 {
             return Err(format!("game `{}`: max_capacity ≥ 1", d.id));
         }
+        if d.aliases.len() > 4 || d.aliases.iter().any(|a| !id_ok(a) || *a == d.id) {
+            return Err(format!("game `{}`: at most 4 aliases, each 1-24 of [a-z0-9] and not its own id", d.id));
+        }
         if let Some(m) = &d.meta {
             if m.len() > crate::wire::MAX_META || m.keys().any(|k| k.is_empty() || k.len() > 24 || !k.bytes().all(|b| b.is_ascii_alphanumeric())) {
                 return Err(format!("game `{}`: at most {} meta keys of [A-Za-z0-9]{{1,24}}", d.id, crate::wire::MAX_META));
@@ -104,6 +111,7 @@ impl Defined {
         Ok(Self {
             id: Box::leak(d.id.clone().into_boxed_str()),
             title: Box::leak(d.title.clone().into_boxed_str()),
+            aliases: d.aliases.iter().map(|a| &*Box::leak(a.clone().into_boxed_str())).collect(),
             kind,
             max_capacity: d.max_capacity,
             version: d.version,
@@ -118,6 +126,9 @@ impl Game for Defined {
     }
     fn title(&self) -> &'static str {
         self.title
+    }
+    fn aliases(&self) -> &[&'static str] {
+        &self.aliases
     }
     fn kind(&self) -> Kind {
         self.kind
@@ -189,6 +200,16 @@ id = "x"
 title = "x"
 kind = "room"
 max_capacity = 0"#,
+            r#"[[game]]
+id = "x"
+title = "x"
+kind = "room"
+aliases = ["x"]"#,
+            r#"[[game]]
+id = "x"
+title = "x"
+kind = "room"
+aliases = ["Bad-Id"]"#,
         ] {
             let f: GamesFile = toml::from_str(t).unwrap();
             assert!(Defined::new(&f.game[0]).is_err(), "{t}");

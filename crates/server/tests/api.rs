@@ -249,10 +249,52 @@ async fn one_server_lists_several_games_with_its_identity_provider() {
     assert_eq!(st, StatusCode::BAD_REQUEST, "{r}");
 }
 
+/// SpaceAnimalsMP's new id is an alias of starfoxmp: one list under both ids, and each signature covers the id the
+/// client sent (released 0.3.0 mods and the running server keep saying starfoxmp).
+#[tokio::test]
+async fn an_alias_is_the_same_game_and_signs_its_own_id() {
+    let app = app();
+    let new = SigningKey::from_bytes(&[21; 32]);
+    let old = SigningKey::from_bytes(&[22; 32]);
+
+    // Signed over the other id: refused.
+    let body = npln_announce(&new, "https://new.example.net", None);
+    let (st, _) = send(&app, post("/v2/spaceanimalsmp/announce", body.clone(), Some(wire::sign(&new, "announce", "starfoxmp", "", &body)))).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // One server through each id: both lists show both, and each answer names the id it was asked by.
+    let (st, r) = send(&app, post("/v2/spaceanimalsmp/announce", body.clone(), Some(wire::sign(&new, "announce", "spaceanimalsmp", "", &body)))).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let body = npln_announce(&old, "https://old.example.net", None);
+    let (st, r) = send(&app, post("/v2/starfoxmp/announce", body.clone(), Some(wire::sign(&old, "announce", "starfoxmp", "", &body)))).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    for game in ["starfoxmp", "spaceanimalsmp"] {
+        let (st, list) = send(&app, get(&format!("/v2/{game}/listings"))).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(list["game"], game);
+        let mut endpoints: Vec<&str> = list["items"].as_array().unwrap().iter().map(|i| i["endpoint"].as_str().unwrap()).collect();
+        endpoints.sort();
+        assert_eq!(endpoints, ["https://new.example.net", "https://old.example.net"], "{game}");
+    }
+    let (_, games) = send(&app, get("/v2/games")).await;
+    let items = games["items"].as_array().unwrap();
+    assert_eq!(items.len(), 5, "an alias is not a game of its own");
+    let sf = items.iter().find(|g| g["id"] == "starfoxmp").unwrap();
+    assert_eq!((sf["aliases"][0].as_str(), sf["listed"].as_u64()), (Some("spaceanimalsmp"), Some(2)));
+
+    // Withdrawn through the old id, gone from the new one too.
+    let w = serde_json::to_vec(&serde_json::json!({"publicKey": wire::public_key_b64(&new), "issuedAt": NOW_S})).unwrap();
+    let (st, _) = send(&app, post("/v2/starfoxmp/withdraw", w.clone(), Some(wire::sign(&new, "withdraw", "starfoxmp", "", &w)))).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(send(&app, get("/v2/spaceanimalsmp/listings")).await.1["items"].as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn games_config() {
     let ids: Vec<&str> = beholder::games().iter().map(|g| g.id()).collect();
     assert_eq!(ids, ["mkwmp", "starfoxmp", "forzamp", "metroidcoop", "goldeneyemp"]);
     assert!(beholder::games_from_toml("[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"\n[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"").is_err());
     assert!(beholder::games_from_toml("[[game]]\nid = \"x\"\nbuiltin = \"nope\"").is_err());
+    // An alias may not be another game's id.
+    assert!(beholder::games_from_toml("[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"\naliases = [\"b\"]\n[[game]]\nid = \"b\"\ntitle = \"B\"\nkind = \"room\"").is_err());
 }

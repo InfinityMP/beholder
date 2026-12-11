@@ -5,12 +5,16 @@ Base URL: `https://beholder.anarqz.dev`. JSON everywhere. Errors are
 
 ## 1. Games
 
-`GET /v2/games` → `{"items":[{"id","title","kind","listed"}]}`. The games and their rules come
-from `crates/server/games.toml` (or `BEHOLDER_GAMES`):
+`GET /v2/games` → `{"items":[{"id","title","kind","listed","aliases"?}]}`. The games and their rules come
+from `crates/server/games.toml` (or `BEHOLDER_GAMES`).
+
+A game's `aliases` are more ids for the same game: `/v2/<alias>/...` reaches the same list, and every signature covers
+the id in the URL the client used. `starfoxmp` has the alias `spaceanimalsmp` (SpaceAnimalsMP's id since its rename).
 
 | id | kind | capacity | `version` | `meta` |
 |---|---|---|---|---|
 | `mkwmp` | server | ≤ 100000 | release | `queued` (int) |
+| `starfoxmp` (alias `spaceanimalsmp`) | server | ≤ 100000 | release | `queued` (int) |
 | `forzamp` | server | ≤ 10000 | release | free (generic rules) |
 | `metroidcoop` | room | ≤ 4 | mod version, must match to join | `gameVersion` (string), `ingame` (bool) |
 | `goldeneyemp` | room | ≤ 4 | netcode build id, must match to join | `mode`, `level` (strings) |

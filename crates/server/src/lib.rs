@@ -14,8 +14,10 @@ pub fn games_from_toml(s: &str) -> Result<Vec<Arc<dyn Game>>, String> {
     let mut seen = HashSet::new();
     let mut out: Vec<Arc<dyn Game>> = Vec::new();
     for d in &f.game {
-        if !seen.insert(d.id.clone()) {
-            return Err(format!("game `{}` is defined twice", d.id));
+        for id in std::iter::once(&d.id).chain(&d.aliases) {
+            if !seen.insert(id.clone()) {
+                return Err(format!("game id `{id}` is defined twice"));
+            }
         }
         let g: Arc<dyn Game> = match d.builtin.as_deref() {
             Some("mkwmp") => Arc::new(beholder_mkwmp::Mkwmp),

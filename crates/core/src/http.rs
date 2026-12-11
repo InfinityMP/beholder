@@ -83,7 +83,7 @@ impl AppState {
     }
 
     pub fn game(&self, id: &str) -> Option<Arc<dyn Game>> {
-        self.games.iter().find(|g| g.id() == id).cloned()
+        self.games.iter().find(|g| g.id() == id || g.aliases().contains(&id)).cloned()
     }
 
     pub fn games(&self) -> &[Arc<dyn Game>] {
@@ -172,7 +172,13 @@ async fn games(State(s): State<AppState>) -> Response {
     let items: Vec<Value> = s
         .games()
         .iter()
-        .map(|g| json!({"id": g.id(), "title": g.title(), "kind": g.kind().as_str(), "listed": d.count(g.id())}))
+        .map(|g| {
+            let mut v = json!({"id": g.id(), "title": g.title(), "kind": g.kind().as_str(), "listed": d.count(g.id())});
+            if !g.aliases().is_empty() {
+                v["aliases"] = json!(g.aliases());
+            }
+            v
+        })
         .collect();
     ([(header::CACHE_CONTROL, "public, max-age=10"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(json!({"items": items}))).into_response()
 }
@@ -199,7 +205,7 @@ async fn announce(State(s): State<AppState>, Path(game): Path<String>, ConnectIn
     let id = wire::listing_id(&a.public_key).expect("checked key");
     let room = g.kind() == Kind::Room;
     let ttl = if room { ROOM_TTL_MS } else { TTL_MS };
-    match s.dir().announce(&game, &id, &a, room, &ip, now) {
+    match s.dir().announce(g.id(), &id, &a, room, &ip, now) {
         Ok(()) => (
             [(header::CACHE_CONTROL, "no-store")],
             Json(json!({"id": id, "ttlSecs": ttl / 1000, "announceEverySecs": ANNOUNCE_EVERY_SECS})),
@@ -210,9 +216,7 @@ async fn announce(State(s): State<AppState>, Path(game): Path<String>, ConnectIn
 }
 
 async fn withdraw(State(s): State<AppState>, Path(game): Path<String>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap, body: Body) -> Response {
-    if s.game(&game).is_none() {
-        return unknown_game();
-    }
+    let Some(g) = s.game(&game) else { return unknown_game() };
     let ip = s.ip(peer, &h);
     let now = s.now();
     if let Err(r) = s.dir().admit(Op::Announce, &ip, now) {
@@ -231,7 +235,7 @@ async fn withdraw(State(s): State<AppState>, Path(game): Path<String>, ConnectIn
     if let Err(r) = wire::verify(&w.public_key, &sig, "withdraw", &game, "", &bytes) {
         return rejected(r);
     }
-    match s.dir().withdraw(&game, &id, w.issued_at) {
+    match s.dir().withdraw(g.id(), &id, w.issued_at) {
         Ok(()) | Err(Refusal::NotFound) => StatusCode::NO_CONTENT.into_response(),
         Err(r) => refused(r),
     }
@@ -273,7 +277,7 @@ async fn listings(State(s): State<AppState>, Path(game): Path<String>, ConnectIn
         if let Err(r) = d.admit(Op::List, &ip, now) {
             return refused(r);
         }
-        d.list(&game, now).into_iter().map(|e| listing_json(g.kind(), e)).collect()
+        d.list(g.id(), now).into_iter().map(|e| listing_json(g.kind(), e)).collect()
     };
     (
         [(header::CACHE_CONTROL, "public, max-age=10"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
@@ -311,7 +315,7 @@ async fn join(
         return rejected(r);
     }
     let mut d = s.dir();
-    let Some(room) = d.get(&game, &id, now) else {
+    let Some(room) = d.get(g.id(), &id, now) else {
         return error(StatusCode::NOT_FOUND, "NOT_FOUND", "the room is no longer online");
     };
     if !g.compatible(&room.ann.version, &j.version) {
@@ -328,7 +332,7 @@ async fn join(
         None => (Value::Null, None),
     };
     let pending = PendingJoin { join_id: String::new(), key, name: j.name, version: j.version, candidates: j.candidates, nat: j.nat, at: now, relay: host_relay };
-    match d.push_join(&game, &id, pending, now) {
+    match d.push_join(g.id(), &id, pending, now) {
         Ok(join_id) => {
             let mut body = json!({"joinId": join_id, "host": host, "punchForSecs": PUNCH_SECS});
             if !relay.is_null() {
@@ -349,9 +353,7 @@ struct WaitQuery {
 /// The host's poll. Signed with headers (it has no body): `Beholder-Key`, `Beholder-Time` (Unix
 /// seconds) and `Beholder-Signature` over `joins`, the game, the room id and the time's digits.
 async fn joins(State(s): State<AppState>, Path((game, id)): Path<(String, String)>, Query(q): Query<WaitQuery>, h: HeaderMap) -> Response {
-    if s.game(&game).is_none() {
-        return unknown_game();
-    }
+    let Some(g) = s.game(&game) else { return unknown_game() };
     let key = h.get("beholder-key").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let time = h.get("beholder-time").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let Ok(t) = time.parse::<u64>() else { return invalid("Beholder-Time") };
@@ -369,10 +371,10 @@ async fn joins(State(s): State<AppState>, Path((game, id)): Path<(String, String
             let mut d = s.dir();
             let now = s.now();
             if first {
-                d.take_joins(&game, &id, &key, now)
+                d.take_joins(g.id(), &id, &key, now)
             } else {
                 // Only the first look counts against the poll budget.
-                d.take_joins_uncounted(&game, &id, &key, now)
+                d.take_joins_uncounted(g.id(), &id, &key, now)
             }
         };
         first = false;

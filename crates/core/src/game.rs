@@ -29,6 +29,11 @@ pub trait Game: Send + Sync + 'static {
     fn id(&self) -> &'static str;
     /// Display name.
     fn title(&self) -> &'static str;
+    /// More URL ids for the same game (a renamed game keeps its old id). They share the game's list; every
+    /// signature is checked over the id the client sent.
+    fn aliases(&self) -> &[&'static str] {
+        &[]
+    }
     fn kind(&self) -> Kind;
     /// Highest `capacity` a listing may claim.
     fn max_capacity(&self) -> u32 {
