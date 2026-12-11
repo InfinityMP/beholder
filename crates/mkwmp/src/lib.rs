@@ -19,7 +19,7 @@ impl Game for Mkwmp {
         ID
     }
     fn title(&self) -> &'static str {
-        "MKWMP"
+        "MKWRecompMP"
     }
     fn kind(&self) -> Kind {
         Kind::Server

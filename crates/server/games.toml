@@ -15,7 +15,7 @@ builtin = "mkwmp"
 
 [[game]]
 id = "starfoxmp"
-title = "StarFoxMP"
+title = "SpaceAnimalsMP"
 kind = "server"
 max_capacity = 100000      # a seat server's players across its lobbies, as MKWMP
 [game.meta]
@@ -29,7 +29,7 @@ max_capacity = 10000
 
 [[game]]
 id = "metroidcoop"
-title = "MetroidCoop"
+title = "BountyHunterMP"
 kind = "room"
 max_capacity = 4
 version = "exact"          # the mod's version: packets are size-checked
