@@ -80,6 +80,8 @@ pub struct Entry {
     pub ann: Announce,
     /// The name the lists show: the announced one, or [`crate::policy::COMMUNITY_NAME`] under the policy.
     pub name: String,
+    /// A server (not a room) announced from one of the policy's `official_addresses`: the operator's own.
+    pub official: bool,
     pub first_seen: u64,
     pub last_seen: u64,
     /// A room (player-hosted, checks in by polling) rather than a server.
@@ -142,6 +144,7 @@ impl Directory {
         });
         for e in self.entries.values_mut() {
             e.name = policy.shown_name(&e.ann.name, e.room, &e.ip).to_string();
+            e.official = !e.room && policy.official(&e.ip);
         }
         self.policy = policy;
         self.banned_logged.clear();
@@ -168,6 +171,7 @@ impl Directory {
             return Err(Refusal::Banned);
         }
         let name = self.policy.shown_name(&a.name, room, ip).to_string();
+        let official = !room && self.policy.official(ip);
         let from_ip = self.entries.iter().filter(|((g, _), e)| g == game && e.ip == ip).count();
         match self.entries.get_mut(&k) {
             Some(e) if a.issued_at < e.ann.issued_at => Err(Refusal::Replayed),
@@ -175,6 +179,7 @@ impl Directory {
             Some(e) => {
                 e.ann = a.clone();
                 e.name = name;
+                e.official = official;
                 e.last_seen = now;
                 e.room = room;
                 e.ip = ip.to_string();
@@ -201,6 +206,7 @@ impl Directory {
                     id: id.to_string(),
                     ann: a.clone(),
                     name,
+                    official,
                     first_seen: now,
                     last_seen: now,
                     room,
@@ -361,6 +367,7 @@ mod tests {
         d.announce("g", &community, &a2, false, "198.51.100.20", 0).unwrap();
         d.announce("r", &room, &a3, true, "198.51.100.30", 0).unwrap();
         assert_eq!(d.list("g", 1).iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Room 1", "Room 2"], "no policy");
+        assert!(d.list("g", 1).iter().all(|e| !e.official), "no policy, no official server");
 
         let policy = |bans: &str| {
             Policy::from_toml(&format!("hide_community_names = true\nofficial_addresses = [\"203.0.113.5\"]\n{bans}")).unwrap()
@@ -369,6 +376,9 @@ mod tests {
         assert_eq!(d.list("g", 1).iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Room 1", crate::policy::COMMUNITY_NAME]);
         assert_eq!(d.list("g", 1)[1].ann.name, "Room 2", "the announced name is kept, not shown");
         assert_eq!(d.list("r", 1)[0].name, "Room 3", "rooms keep their names");
+        let official_flags = |d: &mut Directory, game: &str| d.list(game, 1).iter().map(|e| e.official).collect::<Vec<_>>();
+        assert_eq!(official_flags(&mut d, "g"), [true, false], "only the server from an official address is official");
+        assert_eq!(official_flags(&mut d, "r"), [false], "a room is never official");
 
         // A ban takes a listed server off at once, and refuses it from then on (by address or by key).
         d.set_policy(policy("[[ban]]\naddress = \"198.51.100.20\""));

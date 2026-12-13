@@ -348,6 +348,7 @@ async fn the_policy_hides_community_names_and_bans_servers() {
     assert_eq!(st, StatusCode::OK);
     let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
     assert_eq!(v2["items"][0]["name"], "Community server", "it calls itself INFINITY OFFICIAL");
+    assert!(v2["items"][0].get("official").is_none(), "a community server carries no official field");
     let (_, v1) = send(&app, get("/beholder/v1/servers")).await;
     assert_eq!(v1["items"][0]["name"], "Community server");
 
@@ -355,6 +356,7 @@ async fn the_policy_hides_community_names_and_bans_servers() {
     state.dir().set_policy(Policy::from_toml("hide_community_names = true\nofficial_addresses = [\"198.51.100.7\"]").unwrap());
     let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
     assert_eq!(v2["items"][0]["name"], "INFINITY OFFICIAL");
+    assert_eq!(v2["items"][0]["official"], true, "the operator's own server says so");
 
     // Banned by the address it announces from: gone at once, and refused on v2 and v1.
     state.dir().set_policy(policy("[[ban]]\naddress = \"198.51.100.7\""));

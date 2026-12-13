@@ -263,6 +263,10 @@ pub fn listing_json(kind: Kind, e: &Entry) -> Value {
             if let Some(identity) = &a.identity {
                 v["identity"] = json!(identity);
             }
+            // The operator's own server (policy `official_addresses`); absent for every other one.
+            if e.official {
+                v["official"] = json!(true);
+            }
         }
         Kind::Room => v["nat"] = json!(a.nat),
     }

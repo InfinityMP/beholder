@@ -71,7 +71,8 @@ is gone.
 
 `GET /v2/<game>/listings` → `{"game","kind","items":[…]}`, most players first. Each item has
 `id, name, region, version, players, capacity, meta, firstSeen, lastSeen`, plus `publicKey`,
-`endpoint` and (when announced) `identity` for servers, or `nat` for rooms. **Rooms never show their candidates.**
+`endpoint` and (when announced) `identity` for servers, plus `"official": true` for a server announced from
+one of the operator's own addresses (absent otherwise), or `nat` for rooms. **Rooms never show their candidates.**
 
 ## 4. Joining a room
 
@@ -107,7 +108,9 @@ Per minute: 12 announces per key, 60 announces and 60 lists per address, 20 join
 An operator may ban listings (`BEHOLDER_POLICY`): a banned listing's announces get
 `403 BANNED`, and it is never listed. With `hide_community_names`, a server not announced from one
 of the operator's own addresses is listed with the name `Community server` (v2 and v1); rooms keep
-their names. Clients should show `name` as given.
+their names. Clients should show `name` as given. A server announced from one of those addresses
+(`official_addresses`) also carries `"official": true` in v2 lists, so a client can try the
+operator's own servers first; v1 is unchanged.
 
 ## 6. MKWMP v1
 
