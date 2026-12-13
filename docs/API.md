@@ -71,8 +71,8 @@ is gone.
 
 `GET /v2/<game>/listings` → `{"game","kind","items":[…]}`, most players first. Each item has
 `id, name, region, version, players, capacity, meta, firstSeen, lastSeen`, plus `publicKey`,
-`endpoint` and (when announced) `identity` for servers, plus `"official": true` for a server announced from
-one of the operator's own addresses (absent otherwise), or `nat` for rooms. **Rooms never show their candidates.**
+`endpoint` and (when announced) `identity` for servers, plus `"official": true` for one of the operator's own
+servers (policy `official_keys`; absent otherwise), or `nat` for rooms. **Rooms never show their candidates.**
 
 ## 4. Joining a room
 
@@ -106,11 +106,14 @@ Per minute: 12 announces per key, 60 announces and 60 lists per address, 20 join
 ## 5a. Operator policy
 
 An operator may ban listings (`BEHOLDER_POLICY`): a banned listing's announces get
-`403 BANNED`, and it is never listed. With `hide_community_names`, a server not announced from one
-of the operator's own addresses is listed with the name `Community server` (v2 and v1); rooms keep
-their names. Clients should show `name` as given. A server announced from one of those addresses
-(`official_addresses`) also carries `"official": true` in v2 lists, so a client can try the
-operator's own servers first; v1 is unchanged.
+`403 BANNED`, and it is never listed. The operator's own servers are named by key: `official_keys`
+lists the listing ids (URL-safe base64 of the public key) whose signed announces make a server
+official, wherever it runs. Only the holder of that private key can sign its announces, so the flag
+and the name can't be faked, and no address is hard-coded (`official_addresses`, the older form by
+address, still works). An official server carries `"official": true` in v2 lists, so a client can
+try the operator's own servers first; v1 is unchanged. With `hide_community_names`, every other
+server is listed with the name `Community server` (v2 and v1); rooms keep their names. Clients
+should show `name` as given.
 
 ## 6. MKWMP v1
 

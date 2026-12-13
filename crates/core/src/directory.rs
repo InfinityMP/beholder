@@ -143,8 +143,8 @@ impl Directory {
             !banned
         });
         for e in self.entries.values_mut() {
-            e.name = policy.shown_name(&e.ann.name, e.room, &e.ip).to_string();
-            e.official = !e.room && policy.official(&e.ip);
+            e.name = policy.shown_name(&e.ann.name, e.room, &e.id, &e.ip).to_string();
+            e.official = !e.room && policy.official(&e.id, &e.ip);
         }
         self.policy = policy;
         self.banned_logged.clear();
@@ -170,8 +170,8 @@ impl Directory {
             }
             return Err(Refusal::Banned);
         }
-        let name = self.policy.shown_name(&a.name, room, ip).to_string();
-        let official = !room && self.policy.official(ip);
+        let name = self.policy.shown_name(&a.name, room, id, ip).to_string();
+        let official = !room && self.policy.official(id, ip);
         let from_ip = self.entries.iter().filter(|((g, _), e)| g == game && e.ip == ip).count();
         match self.entries.get_mut(&k) {
             Some(e) if a.issued_at < e.ann.issued_at => Err(Refusal::Replayed),

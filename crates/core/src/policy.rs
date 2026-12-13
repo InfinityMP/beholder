@@ -3,7 +3,7 @@
 //!
 //! ```toml
 //! hide_community_names = true
-//! official_addresses = ["203.0.113.5"]   # where the operator's own servers announce from
+//! official_keys = ["<listing id>"]       # the operator's own servers: announces signed with these keys
 //!
 //! [[ban]]
 //! address = "198.51.100.20"              # the address a listing announces from, or its endpoint's host
@@ -15,19 +15,23 @@ use std::net::IpAddr;
 
 use serde::Deserialize;
 
-/// What a server announced from anywhere but `official_addresses` is listed as, with
-/// `hide_community_names`.
+/// What a server that isn't official is listed as, with `hide_community_names`.
 pub const COMMUNITY_NAME: &str = "Community server";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    /// Servers (not player-hosted rooms) announced from anywhere but `official_addresses` are listed
-    /// as [`COMMUNITY_NAME`]: their own names are never shown.
+    /// Servers (not player-hosted rooms) that aren't official are listed as [`COMMUNITY_NAME`]: their
+    /// own names are never shown.
     #[serde(default)]
     pub hide_community_names: bool,
-    /// The client addresses the operator's own servers announce from. Only a server on that machine
-    /// can announce from one, so a name can't be faked.
+    /// The operator's own servers, by key: the listing ids (URL-safe base64 of the public key) whose
+    /// signed announces make a server official, wherever it runs. Only the holder of the private key
+    /// can sign one, so neither the name nor the flag can be faked, and no address is tied to it.
+    #[serde(default)]
+    pub official_keys: Vec<String>,
+    /// Older form, by address: the client addresses the operator's own servers announce from. Prefer
+    /// `official_keys`, which follows a server that moves.
     #[serde(default)]
     pub official_addresses: Vec<String>,
     /// Listings refused at announce (403 `BANNED`) and never listed.
@@ -61,9 +65,10 @@ impl Policy {
         Ok(p)
     }
 
-    /// Announced from one of the operator's own addresses.
-    pub fn official(&self, ip: &str) -> bool {
-        self.official_addresses.iter().any(|a| same_address(a, ip))
+    /// The operator's own server: listing `id` (its signed key) is in `official_keys`, or it announced
+    /// from one of `official_addresses`.
+    pub fn official(&self, id: &str, ip: &str) -> bool {
+        self.official_keys.iter().any(|k| k.trim() == id) || self.official_addresses.iter().any(|a| same_address(a, ip))
     }
 
     /// Listing `id`, announced from `ip` with `endpoint`, is banned.
@@ -76,15 +81,17 @@ impl Policy {
     }
 
     /// The name a listing is shown under.
-    pub fn shown_name<'a>(&self, name: &'a str, room: bool, ip: &str) -> &'a str {
-        if room || !self.hide_community_names || self.official(ip) { name } else { COMMUNITY_NAME }
+    pub fn shown_name<'a>(&self, name: &'a str, room: bool, id: &str, ip: &str) -> &'a str {
+        if room || !self.hide_community_names || self.official(id, ip) { name } else { COMMUNITY_NAME }
     }
 
     /// One line for the log: never an address or a name.
     pub fn summary(&self) -> String {
         format!(
-            "{} ban(s); community server names {}",
+            "{} ban(s); {} official key(s), {} official address(es); community server names {}",
             self.ban.len(),
+            self.official_keys.len(),
+            self.official_addresses.len(),
             if self.hide_community_names { "hidden" } else { "shown" }
         )
     }
@@ -146,10 +153,21 @@ mod tests {
     #[test]
     fn only_official_servers_keep_their_names() {
         let p = policy();
-        assert_eq!(p.shown_name("Infinity Official", false, "203.0.113.5"), "Infinity Official");
-        assert_eq!(p.shown_name("Infinity Official", false, "198.51.100.7"), COMMUNITY_NAME, "a faked name");
-        assert_eq!(p.shown_name("Bob's room", true, "198.51.100.7"), "Bob's room", "rooms keep theirs");
-        assert_eq!(Policy::default().shown_name("Bob's", false, "198.51.100.7"), "Bob's", "no policy: names shown");
+        assert_eq!(p.shown_name("Infinity Official", false, "k1", "203.0.113.5"), "Infinity Official");
+        assert_eq!(p.shown_name("Infinity Official", false, "k1", "198.51.100.7"), COMMUNITY_NAME, "a faked name");
+        assert_eq!(p.shown_name("Bob's room", true, "k1", "198.51.100.7"), "Bob's room", "rooms keep theirs");
+        assert_eq!(Policy::default().shown_name("Bob's", false, "k1", "198.51.100.7"), "Bob's", "no policy: names shown");
+    }
+
+    #[test]
+    fn an_official_key_is_official_from_any_address() {
+        let p = Policy::from_toml("hide_community_names = true\nofficial_keys = [\"OFFICIALKEY\"]").unwrap();
+        assert!(p.official("OFFICIALKEY", "198.51.100.7"), "wherever it announces from");
+        assert!(p.official("OFFICIALKEY", "192.0.2.44"), "after a move");
+        assert!(!p.official("OTHERKEY", "198.51.100.7"), "same address, another key");
+        assert_eq!(p.shown_name("Infinity Official", false, "OFFICIALKEY", "192.0.2.44"), "Infinity Official");
+        assert_eq!(p.shown_name("Infinity Official", false, "OTHERKEY", "192.0.2.44"), COMMUNITY_NAME, "a faked name");
+        assert!(!Policy::default().official("OFFICIALKEY", "198.51.100.7"), "no policy: nobody is official");
     }
 
     #[test]

@@ -358,6 +358,16 @@ async fn the_policy_hides_community_names_and_bans_servers() {
     assert_eq!(v2["items"][0]["name"], "INFINITY OFFICIAL");
     assert_eq!(v2["items"][0]["official"], true, "the operator's own server says so");
 
+    // By its signed key, from any address: the operator authorizes keys, not machines.
+    let id = v2["items"][0]["id"].as_str().unwrap().to_string();
+    state.dir().set_policy(Policy::from_toml(&format!("hide_community_names = true\nofficial_keys = [\"{id}\"]")).unwrap());
+    let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
+    assert_eq!((v2["items"][0]["name"].as_str(), v2["items"][0]["official"].as_bool()), (Some("INFINITY OFFICIAL"), Some(true)));
+    state.dir().set_policy(Policy::from_toml("hide_community_names = true\nofficial_keys = [\"someone-else\"]").unwrap());
+    let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
+    assert_eq!(v2["items"][0]["name"], "Community server", "another key isn't official");
+    assert!(v2["items"][0].get("official").is_none());
+
     // Banned by the address it announces from: gone at once, and refused on v2 and v1.
     state.dir().set_policy(policy("[[ban]]\naddress = \"198.51.100.7\""));
     assert_eq!(send(&app, get("/v2/mkwmp/listings")).await.1["items"].as_array().unwrap().len(), 0);
