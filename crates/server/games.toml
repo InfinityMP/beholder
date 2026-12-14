@@ -25,8 +25,8 @@ max_capacity = 100000      # a seat server's players across its lobbies, as MKWM
 queued = "int"             # players waiting for a seat (the NPLN seat server sends it)
 
 [[game]]
-id = "gexblamp"
-title = "GoldenEyeXBLAMP"
+id = "spyagentmp"
+title = "SpyAgentMP"
 kind = "server"
 max_capacity = 100000      # a seat server's players across its lobbies, as MKWMP
 [game.meta]
@@ -47,14 +47,3 @@ version = "exact"          # the mod's version: packets are size-checked
 [game.meta]
 gameVersion = "string"     # the recompilation's game version, e.g. 2.1.0
 ingame = "bool"            # playing, or at the menu
-
-[[game]]
-id = "goldeneyemp"
-title = "SpyAgentMP"
-kind = "room"
-max_capacity = 4
-version = "exact"          # the netcode build id: lockstep needs identical builds
-[game.meta]
-mode = "string"
-level = "string"
-lan = "string"            # the host's LAN advert key (8 hex digits): guests merge the LAN and online rows
