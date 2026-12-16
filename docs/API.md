@@ -18,6 +18,8 @@ the id in the URL the client used. `starfoxmp` has the alias `spaceanimalsmp` (S
 | `forzamp` | server | ≤ 10000 | release | free (generic rules) |
 | `metroidcoop` | room | ≤ 4 | mod version, must match to join | `gameVersion` (string), `ingame` (bool) |
 | `spyagentmp` | server | ≤ 100000 | release | `queued` (int) |
+| `deluxekartmp` | server | ≤ 100000 | release | `queued` (int) |
+| `mtfrecompmp` | server | ≤ 100000 | release | `queued` (int) |
 
 ## 2. Signatures
 
