@@ -109,7 +109,7 @@ async fn the_builtin_mkwmp_takes_its_alias_and_v1_lists_it() {
     assert_eq!(v1["items"][0]["endpoint"], "https://mkw-new.example.net");
     let (_, games) = send(&app, get("/v2/games")).await;
     let items = games["items"].as_array().unwrap();
-    assert_eq!(items.len(), 7);
+    assert_eq!(items.len(), 8);
     let m = items.iter().find(|g| g["id"] == "mkwmp").unwrap();
     assert_eq!((m["title"].as_str(), m["aliases"][0].as_str(), m["listed"].as_u64()), (Some("MKWRecompMP"), Some("mkwrecompmp"), Some(1)));
 }
@@ -224,7 +224,7 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
     assert_eq!(st, StatusCode::NO_CONTENT);
     assert_eq!(send(&app, get("/v2/metroidcoop/listings")).await.1["items"].as_array().unwrap().len(), 0);
     let (_, games) = send(&app, get("/v2/games")).await;
-    assert_eq!(games["items"].as_array().unwrap().len(), 7);
+    assert_eq!(games["items"].as_array().unwrap().len(), 8);
 }
 
 /// The body an NPLN seat server sends (NobodyPlaysLonelyNow rust/seat/src/announce.rs), plus `identity` when given.
@@ -304,7 +304,7 @@ async fn an_alias_is_the_same_game_and_signs_its_own_id() {
     }
     let (_, games) = send(&app, get("/v2/games")).await;
     let items = games["items"].as_array().unwrap();
-    assert_eq!(items.len(), 7, "an alias is not a game of its own");
+    assert_eq!(items.len(), 8, "an alias is not a game of its own");
     let sf = items.iter().find(|g| g["id"] == "starfoxmp").unwrap();
     assert_eq!((sf["aliases"][0].as_str(), sf["listed"].as_u64()), (Some("spaceanimalsmp"), Some(2)));
 
@@ -318,7 +318,7 @@ async fn an_alias_is_the_same_game_and_signs_its_own_id() {
 #[test]
 fn games_config() {
     let ids: Vec<&str> = beholder::games().iter().map(|g| g.id()).collect();
-    assert_eq!(ids, ["mkwmp", "starfoxmp", "spyagentmp", "deluxekartmp", "mtfrecompmp", "forzamp", "metroidcoop"]);
+    assert_eq!(ids, ["mkwmp", "starfoxmp", "spyagentmp", "deluxekartmp", "mtfrecompmp", "forzamp", "metroidcoop", "overbright"]);
     assert!(beholder::games_from_toml("[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"\n[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"").is_err());
     assert!(beholder::games_from_toml("[[game]]\nid = \"x\"\nbuiltin = \"nope\"").is_err());
     // A builtin's aliases are checked as a defined game's, and may not be another game's id either.

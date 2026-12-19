@@ -63,3 +63,13 @@ version = "exact"          # the mod's version: packets are size-checked
 [game.meta]
 gameVersion = "string"     # the recompilation's game version, e.g. 2.1.0
 ingame = "bool"            # playing, or at the menu
+
+[[game]]
+id = "overbright"
+title = "Overbright"
+kind = "room"
+max_capacity = 8
+version = "exact"          # the game's version: a lobby is one release
+[game.meta]
+code = "string"            # the room code a player joins with
+racing = "bool"            # a race is on
