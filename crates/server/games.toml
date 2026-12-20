@@ -49,6 +49,12 @@ max_capacity = 100000      # a seat server's players across its lobbies, as MKWM
 queued = "int"             # players waiting for a seat (the NPLN seat server sends it)
 
 [[game]]
+id = "diablo3mp"
+title = "Diablo3MP"
+kind = "server"
+max_capacity = 100000      # players connect to the server; the games they host among themselves are not listed
+
+[[game]]
 id = "forzamp"
 title = "ForzaMP"
 kind = "server"
