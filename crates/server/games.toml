@@ -56,7 +56,7 @@ max_capacity = 100000      # players connect to the server; the games they host 
 
 [[game]]
 id = "opensmashmp"
-title = "OpenSmashMP"
+title = "SmashMP"          # its public name (Alex, 2026-12-20); the game is OpenSmashMP
 kind = "server"
 max_capacity = 100000      # the players in its lobby ("players"); matches are played through the server
 [game.meta]
