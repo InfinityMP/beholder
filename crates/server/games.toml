@@ -60,9 +60,11 @@ title = "SmashMP"          # its public name (Alex, 2026-12-20); the game is Ope
 kind = "server"
 max_capacity = 100000      # the players in its lobby ("players"); matches are played through the server
 [game.meta]
-rooms = "int"              # rooms open in the lobby
+rooms = "int"              # rooms open in the lobby (a Battle Arena counts from the moment it opens)
 playing = "int"            # players in a match now
 lobbyPort = "int"          # the UDP/TCP port the game plays on, at the endpoint's host
+arenas = "int"             # Battle Arenas among the rooms (OpenSmashMP b114ada)
+searching = "int"          # players looking for a Quickplay match now (OpenSmashMP b114ada)
 
 [[game]]
 id = "forzamp"
