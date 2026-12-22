@@ -20,6 +20,7 @@ Beholder is one small Rust service that lists online games for every Infinity pr
 | DeluxeKartMP | `server` | dedicated seat servers announce their public endpoint |
 | MTFRecompMP | `server` | dedicated seat servers announce their public endpoint |
 | [Overbright](https://github.com/InfinityMP/overbright) | `room` | a player opens a lobby; others pick it and join with its room code, through the game's own meeting server |
+| Friends of Duty | `room` | a player hosts; others pick the room, punch through (or use the relay) and say hello on an encrypted line |
 
 - **`server` listings** carry an endpoint; players connect to it directly.
 - **`room` listings** are games hosted by a player, usually behind a home router. They are listed

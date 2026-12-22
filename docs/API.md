@@ -21,6 +21,7 @@ the id in the URL the client used. `starfoxmp` has the alias `spaceanimalsmp` (S
 | `deluxekartmp` | server | ≤ 100000 | release | `queued` (int) |
 | `mtfrecompmp` | server | ≤ 100000 | release | `queued` (int) |
 | `overbright` | room | ≤ 8 | game version, must match to join | `code` (string), `racing` (bool) |
+| `friendsofduty` | room | ≤ 64 | `<version>+<mode>`, must match to join | `key` (string), `r0`–`r6` (string) |
 
 ## 2. Signatures
 

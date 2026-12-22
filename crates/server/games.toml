@@ -91,3 +91,19 @@ version = "exact"          # the game's version: a lobby is one release
 [game.meta]
 code = "string"            # the room code a player joins with
 racing = "bool"            # a race is on
+
+[[game]]
+id = "friendsofduty"
+title = "Friends of Duty"
+kind = "room"
+max_capacity = 64          # the most places a room says it has (the mod's limit)
+version = "exact"          # <version>+<mode>, e.g. 0.1.0+classic: a room is one release and one mode
+[game.meta]
+key = "string"             # the room's X25519 key for the encrypted hello (43 chars, base64url)
+r0 = "string"              # r0..r6: the game's own room details, deflated, base64url in pieces of 48
+r1 = "string"
+r2 = "string"
+r3 = "string"
+r4 = "string"
+r5 = "string"
+r6 = "string"
