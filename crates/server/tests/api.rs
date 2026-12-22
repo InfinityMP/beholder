@@ -227,13 +227,17 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
     assert_eq!(games["items"].as_array().unwrap().len(), 11);
 }
 
-/// Friends of Duty's room: `<version>+<mode>`, up to 64 places, its key and seven 48-char pieces of room details.
+/// Friends of Duty's room: `<version>+<mode>`, up to 64 places, its key, its code (the launcher joins by it) and six
+/// 48-char pieces of room details.
 #[tokio::test]
 async fn a_friendsofduty_room_lists_with_its_key_and_details() {
     let app = app();
     let host = SigningKey::from_bytes(&[31; 32]);
-    let mut meta = Meta::from([("key".into(), wire::MetaValue::Str("k".repeat(43)))]);
-    for i in 0..7 {
+    let mut meta = Meta::from([
+        ("key".into(), wire::MetaValue::Str("k".repeat(43))),
+        ("code".into(), wire::MetaValue::Str("ABCD-1234".into())),
+    ]);
+    for i in 0..6 {
         meta.insert(format!("r{i}"), wire::MetaValue::Str("A".repeat(48)));
     }
     let mut ann = Announce {
@@ -259,15 +263,18 @@ async fn a_friendsofduty_room_lists_with_its_key_and_details() {
     assert_eq!(st, StatusCode::OK, "{r}");
     let (_, list) = send(&app, get("/v2/friendsofduty/listings")).await;
     assert_eq!((list["kind"].as_str(), list["items"][0]["version"].as_str()), (Some("room"), Some("0.1.0+classic")));
-    assert_eq!(list["items"][0]["meta"]["r6"].as_str().map(str::len), Some(48));
+    assert_eq!(list["items"][0]["meta"]["r5"].as_str().map(str::len), Some(48));
+    assert_eq!(list["items"][0]["meta"]["code"], "ABCD-1234");
 
-    // More places than the game allows, a key it doesn't know, or a piece over 48: refused.
+    // More places than the game allows, a key it doesn't know (r6 is gone), or a piece over 48: refused.
     ann.capacity = 65;
     assert_eq!(send(&app, announce(&ann)).await.0, StatusCode::BAD_REQUEST);
     ann.capacity = 64;
-    ann.meta.insert("r7".into(), wire::MetaValue::Str("A".into()));
+    ann.meta.remove("code");
+    ann.meta.insert("r6".into(), wire::MetaValue::Str("A".into()));
     assert_eq!(send(&app, announce(&ann)).await.0, StatusCode::BAD_REQUEST);
-    ann.meta.remove("r7");
+    ann.meta.remove("r6");
+    ann.meta.insert("code".into(), wire::MetaValue::Str("ABCD-1234".into()));
     ann.meta.insert("r0".into(), wire::MetaValue::Str("A".repeat(49)));
     assert_eq!(send(&app, announce(&ann)).await.0, StatusCode::BAD_REQUEST);
 }
