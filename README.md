@@ -99,4 +99,6 @@ is in `crates/core/src/policy.rs`.
 - **The game side**, `crates/client` and `crates/proto` (what games link or ship as
   `beholder.dll` / `libbeholder.so`): **MIT**, see [LICENSE-MIT](LICENSE-MIT). A game of any
   licence can bundle it; ship `THIRD_PARTY_NOTICES.txt` from the release next to it.
-- **Everything else** (the server, the relay, MKWMP's crate): GPL-3.0-or-later, see [LICENSE](LICENSE).
+- **Everything else** (the server, the relay, MKWMP's crate): AGPL-3.0-or-later, see [LICENSE](LICENSE).
+  Whoever runs a changed Beholder for others offers them its source. Earlier versions were under the
+  GPL-3.0-or-later, and stay so.
