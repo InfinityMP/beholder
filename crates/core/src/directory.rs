@@ -1,12 +1,14 @@
 //! Listings, room join mailboxes and every limit, in memory. One mutex guards it all: each call
 //! is a few hash lookups (signatures are checked before the lock is taken).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use tokio::sync::Notify;
 
-use crate::limits::{Counters, Limit, MINUTE};
+use crate::apps::{Apps, Closed};
+use crate::game::Kind;
+use crate::limits::{household, Counters, Limit, MINUTE};
 use crate::policy::Policy;
 use crate::wire::{Announce, Nat};
 
@@ -21,6 +23,9 @@ pub const ROOM_TTL_MS: u64 = 60_000;
 /// Listings kept for one game, and for all of them.
 pub const MAX_PER_GAME: usize = 500;
 pub const MAX_TOTAL: usize = 2_000;
+/// The same for an app nobody approved yet, and for all of those: anyone can make one.
+pub const MAX_PER_TEST: usize = 32;
+pub const MAX_TESTS: usize = MAX_TOTAL / 4;
 /// Live listings of one game announced from one client address (a household may host a couple).
 pub const MAX_KEYS_PER_IP: usize = 4;
 /// Joins waiting for a host's poll, and how long one waits before it's dropped.
@@ -80,13 +85,15 @@ pub struct Entry {
     pub ann: Announce,
     /// The name the lists show: the announced one, or [`crate::policy::COMMUNITY_NAME`] under the policy.
     pub name: String,
-    /// A server (not a room) announced from one of the policy's `official_addresses`: the operator's own.
+    /// A server (not a room) that is the operator's own under the policy, or one its game's app registered.
     pub official: bool,
     pub first_seen: u64,
     pub last_seen: u64,
     /// A room (player-hosted, checks in by polling) rather than a server.
     room: bool,
     ip: String,
+    /// What the limits count it against.
+    household: String,
     joins: VecDeque<PendingJoin>,
     notify: Arc<Notify>,
 }
@@ -108,6 +115,8 @@ pub enum Refusal {
     NotYours,
     /// 403: the policy bans this listing.
     Banned,
+    /// 403: the game's app doesn't have it.
+    Closed(Closed),
 }
 
 #[derive(Default)]
@@ -117,6 +126,7 @@ pub struct Directory {
     counters: Counters,
     next_join: u64,
     policy: Policy,
+    apps: Apps,
     /// Banned listings already logged (one line each until the policy changes).
     banned_logged: HashSet<String>,
 }
@@ -130,7 +140,7 @@ impl Directory {
             Op::Join => (ANNOUNCE_GLOBAL, JOIN_PER_IP, "j"),
         };
         self.counters.take(tag, global, now).map_err(Refusal::RateLimited)?;
-        self.counters.take(&format!("{tag}ip:{ip}"), per_ip, now).map_err(Refusal::RateLimited)
+        self.counters.take(&format!("{tag}ip:{}", household(ip)), per_ip, now).map_err(Refusal::RateLimited)
     }
 
     /// Apply a new policy: banned listings go now, the rest get their names under it.
@@ -142,12 +152,44 @@ impl Directory {
             }
             !banned
         });
-        for e in self.entries.values_mut() {
-            e.name = policy.shown_name(&e.ann.name, e.room, &e.id, &e.ip).to_string();
-            e.official = !e.room && policy.official(&e.id, &e.ip);
-        }
         self.policy = policy;
         self.banned_logged.clear();
+        self.name_again();
+    }
+
+    /// Apply a new list of apps ([`Apps::beside`] the configured games): listings that an app doesn't have go now, and so do
+    /// the servers of one that lists rooms now, or the other way round.
+    pub fn set_apps(&mut self, apps: Apps) {
+        self.entries.retain(|(game, id), e| {
+            let other = apps.game(game).is_some_and(|g| (g.kind() == Kind::Room) != e.room);
+            let closed = other || apps.refuses(game, id, e.room).is_some();
+            if closed {
+                e.notify.notify_one();
+            }
+            !closed
+        });
+        self.apps = apps;
+        self.name_again();
+    }
+
+    pub fn apps(&self) -> &Apps {
+        &self.apps
+    }
+
+    /// The name a listing is shown under, and whether it is official.
+    fn shown(&self, game: &str, id: &str, a: &Announce, room: bool, ip: &str) -> (String, bool) {
+        if !room && self.apps.official(game, id) {
+            return (a.name.clone(), true);
+        }
+        (self.policy.shown_name(&a.name, room, id, ip).to_string(), !room && self.policy.official(id, ip))
+    }
+
+    fn name_again(&mut self) {
+        let mut entries = std::mem::take(&mut self.entries);
+        for ((game, id), e) in &mut entries {
+            (e.name, e.official) = self.shown(game, id, &e.ann, e.room, &e.ip);
+        }
+        self.entries = entries;
     }
 
     pub fn policy(&self) -> &Policy {
@@ -170,12 +212,18 @@ impl Directory {
             }
             return Err(Refusal::Banned);
         }
-        let name = self.policy.shown_name(&a.name, room, id, ip).to_string();
-        let official = !room && self.policy.official(id, ip);
-        let from_ip = self.entries.iter().filter(|((g, _), e)| g == game && e.ip == ip).count();
+        if let Some(why) = self.apps.refuses(game, id, room) {
+            if let Some(e) = self.entries.remove(&k) {
+                e.notify.notify_one();
+            }
+            return Err(Refusal::Closed(why));
+        }
+        let (name, official) = self.shown(game, id, a, room, ip);
+        let household = household(ip);
+        let from_ip = self.entries.iter().filter(|((g, _), e)| g == game && e.household == household).count();
         match self.entries.get_mut(&k) {
             Some(e) if a.issued_at < e.ann.issued_at => Err(Refusal::Replayed),
-            Some(e) if e.ip != ip && from_ip >= MAX_KEYS_PER_IP => Err(Refusal::TooManyKeys),
+            Some(e) if e.household != household && from_ip >= MAX_KEYS_PER_IP => Err(Refusal::TooManyKeys),
             Some(e) => {
                 e.ann = a.clone();
                 e.name = name;
@@ -183,6 +231,7 @@ impl Directory {
                 e.last_seen = now;
                 e.room = room;
                 e.ip = ip.to_string();
+                e.household = household;
                 Ok(())
             }
             None => {
@@ -190,7 +239,9 @@ impl Directory {
                     return Err(Refusal::TooManyKeys);
                 }
                 let in_game = self.entries.keys().filter(|(g, _)| g == game).count();
-                if in_game >= MAX_PER_GAME || self.entries.len() >= MAX_TOTAL {
+                let test = self.apps.in_test(game);
+                let tests = || self.entries.keys().filter(|(g, _)| self.apps.in_test(g)).count();
+                if in_game >= MAX_PER_GAME || self.entries.len() >= MAX_TOTAL || test && (in_game >= MAX_PER_TEST || tests() >= MAX_TESTS) {
                     return Err(Refusal::Full);
                 }
                 if !room {
@@ -211,6 +262,7 @@ impl Directory {
                     last_seen: now,
                     room,
                     ip: ip.to_string(),
+                    household,
                     joins: VecDeque::new(),
                     notify: Arc::new(Notify::new()),
                 };
@@ -245,6 +297,15 @@ impl Directory {
 
     pub fn count(&self, game: &str) -> usize {
         self.entries.keys().filter(|(g, _)| g == game).count()
+    }
+
+    /// Every game with listings, and how many, by id.
+    pub fn counts(&self) -> BTreeMap<&str, usize> {
+        let mut counts = BTreeMap::new();
+        for (game, _) in self.entries.keys() {
+            *counts.entry(game.as_str()).or_default() += 1;
+        }
+        counts
     }
 
     pub fn len(&self) -> usize {
@@ -390,6 +451,84 @@ mod tests {
         d.set_policy(policy(""));
         d.announce("g", &community, &again, false, "192.0.2.9", 5).unwrap();
         assert_eq!(d.list("g", 6).len(), 2, "lifted");
+    }
+
+    #[test]
+    fn an_apps_listings_are_the_ones_it_has() {
+        let mut d = Directory::default();
+        let (ours, a1) = ann(1, 100, 5);
+        let (other, a2) = ann(2, 100, 1);
+        let apps = |state: &str, servers: &str| {
+            let app = format!(r#"{{"id":"g","state":"{state}","servers":"{servers}","serverKeys":[{{"publicKey":"{ours}"}}]}}"#);
+            Apps::from_json(&format!(r#"{{"apps":[{app}]}}"#)).unwrap()
+        };
+        d.set_policy(Policy::from_toml("hide_community_names = true").unwrap());
+        d.announce("g", &ours, &a1, false, "1.1.1.1", 0).unwrap();
+        d.announce("g", &other, &a2, false, "2.2.2.2", 0).unwrap();
+        let seen = |d: &mut Directory| d.list("g", 1).iter().map(|e| (e.name.clone(), e.official)).collect::<Vec<_>>();
+        let community = (crate::policy::COMMUNITY_NAME.to_string(), false);
+        assert_eq!(seen(&mut d), [community.clone(), community.clone()]);
+
+        // Its own server is official and keeps its name; anyone's is listed when it says so, and else goes at once.
+        d.set_apps(apps("public", "anyone"));
+        assert_eq!(seen(&mut d), [("Room 1".into(), true), community]);
+        d.set_apps(apps("public", "listed"));
+        assert_eq!(seen(&mut d), [("Room 1".into(), true)]);
+        assert_eq!(d.announce("g", &other, &a2, false, "2.2.2.2", 2), Err(Refusal::Closed(Closed::NotRegistered)));
+        assert!(d.announce("h", &other, &a2, false, "2.2.2.2", 2).is_ok(), "a game without an app");
+
+        d.set_apps(apps("paused", "listed"));
+        assert!(seen(&mut d).is_empty());
+        assert_eq!(d.announce("g", &ours, &a1, false, "1.1.1.1", 3), Err(Refusal::Closed(Closed::Paused)));
+        d.set_apps(apps("public", "listed"));
+        d.announce("g", &ours, &a1, false, "1.1.1.1", 4).unwrap();
+        assert_eq!(seen(&mut d), [("Room 1".into(), true)]);
+        assert_eq!(d.counts(), BTreeMap::from([("g", 1), ("h", 1)]));
+
+        // It lists rooms from now on: its server isn't one.
+        d.set_apps(Apps::from_json(r#"{"apps":[{"id":"g","state":"public","rooms":true,"servers":"listed"}]}"#).unwrap());
+        assert!(seen(&mut d).is_empty());
+    }
+
+    #[test]
+    fn apps_in_test_get_little_room() {
+        let mut d = Directory::default();
+        let app = |i: usize| format!(r#"{{"id":"t{i}","state":"test","rooms":true}}"#);
+        let apps: Vec<String> = (0..=MAX_TESTS / MAX_PER_TEST + 1).map(app).collect();
+        let known = r#"{"id":"known","state":"public","rooms":true,"name":"Known"}"#;
+        d.set_apps(Apps::from_json(&format!(r#"{{"apps":[{},{known}]}}"#, apps.join(","))).unwrap());
+        let (_, a) = ann(1, 1, 0);
+        let mut n = 0;
+        let mut list = |d: &mut Directory, game: &str| {
+            n += 1;
+            let a = Announce { public_key: format!("key {n}"), ..a.clone() };
+            d.announce(game, &format!("id {n}"), &a, true, &format!("10.0.{}.{}", n / 250, n % 250), 0)
+        };
+        for _ in 0..MAX_PER_TEST {
+            list(&mut d, "t0").unwrap();
+        }
+        assert_eq!(list(&mut d, "t0"), Err(Refusal::Full), "one of them");
+        let more = (MAX_PER_TEST..MAX_TESTS).all(|i| list(&mut d, &format!("t{}", i / MAX_PER_TEST)).is_ok());
+        assert!(more && d.len() == MAX_TESTS);
+        assert_eq!(list(&mut d, &format!("t{}", apps.len() - 1)), Err(Refusal::Full), "all of them");
+        list(&mut d, "known").unwrap();
+    }
+
+    /// One home has a whole /64 of IPv6 addresses.
+    #[test]
+    fn a_household_counts_once() {
+        let mut d = Directory::default();
+        for s in 1..=MAX_KEYS_PER_IP as u8 {
+            let (i, a) = ann(s, 1, 0);
+            d.announce("g", &i, &a, false, &format!("2001:db8:1:2::{s}"), 0).unwrap();
+        }
+        let (i, a) = ann(99, 1, 0);
+        assert_eq!(d.announce("g", &i, &a, false, "2001:db8:1:2:ffff::1", 0), Err(Refusal::TooManyKeys));
+        d.announce("g", &i, &a, false, "2001:db8:1:3::1", 0).unwrap();
+        for s in 0..LIST_PER_IP.max {
+            d.admit(Op::List, &format!("2001:db8:1:2::{s:x}"), 0).unwrap();
+        }
+        assert!(matches!(d.admit(Op::List, "2001:db8:1:2::ffff", 0), Err(Refusal::RateLimited(_))));
     }
 
     #[test]

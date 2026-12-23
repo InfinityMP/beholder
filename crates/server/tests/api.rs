@@ -367,9 +367,129 @@ async fn an_alias_is_the_same_game_and_signs_its_own_id() {
     assert_eq!(send(&app, get("/v2/spaceanimalsmp/listings")).await.1["items"].as_array().unwrap().len(), 1);
 }
 
+/// The network's apps: read from its Identity Provider, listed by the usual rules, and kept for the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_networks_apps_are_games_too() {
+    use beholder::apps::{follow, Source};
+    use std::time::Duration;
+    let host = SigningKey::from_bytes(&[41; 32]);
+    let ours = SigningKey::from_bytes(&[42; 32]);
+    let list = |state: &str| {
+        let key = wire::listing_id(&wire::public_key_b64(&ours)).unwrap();
+        serde_json::json!({"apps": [
+            {"id": "newgame", "kind": "game", "state": state, "rooms": true, "servers": "none", "serverKeys": [], "name": "New Game"},
+            {"id": "servergame", "kind": "game", "state": "test", "rooms": false, "servers": "listed", "serverKeys": [{"publicKey": key}]},
+            {"id": "spaceanimalsmp", "kind": "game", "state": state, "rooms": false, "servers": "anyone", "serverKeys": [], "name": "Another Name"},
+        ]})
+        .to_string()
+    };
+    let sent = Arc::new(std::sync::Mutex::new(Some(list("public"))));
+    let empties = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let (answer, seen) = (sent.clone(), empties.clone());
+    let provider = Router::new().route(
+        "/identity/v1/apps",
+        axum::routing::get(move || async move {
+            let text = answer.lock().unwrap().clone();
+            seen.fetch_add(text.as_ref().is_some_and(|t| t.len() < 20) as u32, std::sync::atomic::Ordering::SeqCst);
+            text.ok_or(StatusCode::BAD_GATEWAY)
+        }),
+    );
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let identity = format!("http://{}", tcp.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(tcp, provider).await });
+    let file = |name: &str| std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_file(file("apps.json"));
+    let start = |name: &str| {
+        let state = AppState::new(beholder::games(), false, Arc::new(|| NOW_S * 1000));
+        follow(Source { identity: identity.clone(), file: file(name), every: Duration::from_millis(20) }, state.clone());
+        router(state).layer(MockConnectInfo(SocketAddr::from(([198, 51, 100, 7], 4000))))
+    };
+    let until = |app: Router, uri: &'static str, want: StatusCode| async move {
+        for _ in 0..500 {
+            if send(&app, get(uri)).await.0 == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{uri} never answered {want}");
+    };
+    let room = serde_json::to_vec(&serde_json::json!({
+        "publicKey": wire::public_key_b64(&host), "issuedAt": NOW_S, "name": "Ann", "region": "", "version": "1.0.0", "players": 1,
+        "capacity": 4, "meta": {}, "candidates": ["203.0.113.5:1000"], "nat": "open",
+    }))
+    .unwrap();
+    let announce = || post("/v2/newgame/announce", room.clone(), Some(wire::sign(&host, "announce", "newgame", "", &room)));
+
+    let app = start("apps.json");
+    until(app.clone(), "/v2/newgame/listings", StatusCode::OK).await;
+    let (st, r) = send(&app, announce()).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(send(&app, get("/v2/newgame/listings")).await.1["items"][0]["name"], "Ann");
+    let (_, games) = send(&app, get("/v2/games")).await;
+    let items = games["items"].as_array().unwrap();
+    assert_eq!(items.len(), 12, "the one in test isn't shown, and the configured game is there once");
+    assert_eq!((&items[0]["title"], &items[11]["title"]), (&Value::from("MKWRecompMP"), &Value::from("New Game")));
+
+    // A server the app registered is official; another is told why it isn't listed.
+    for (key, want) in [(&ours, StatusCode::OK), (&host, StatusCode::FORBIDDEN)] {
+        let body = npln_announce(key, "https://play.example.net", None);
+        let (st, r) = send(&app, post("/v2/servergame/announce", body.clone(), Some(wire::sign(key, "announce", "servergame", "", &body)))).await;
+        assert_eq!(st, want, "{r}");
+        assert!(st == StatusCode::OK || r["error"]["code"] == "SERVER_NOT_REGISTERED", "{r}");
+    }
+    assert_eq!(send(&app, get("/v2/servergame/listings")).await.1["items"][0]["official"], true);
+    let body = npln_announce(&ours, "https://play.example.net", None);
+    let (st, r) = send(&app, post("/v2/newgame/announce", body.clone(), Some(wire::sign(&ours, "announce", "newgame", "", &body)))).await;
+    assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("APP_LISTS_ROOMS")), "a server of a game with rooms");
+
+    // The Identity Provider is away: the list stays, for a Beholder that starts now too.
+    *sent.lock().unwrap() = None;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(send(&app, get("/v2/newgame/listings")).await.1["items"].as_array().unwrap().len(), 1);
+    std::fs::copy(file("apps.json"), file("apps-next.json")).unwrap();
+    let app = start("apps-next.json");
+    assert_eq!(send(&app, announce()).await.0, StatusCode::OK);
+
+    // Paused: its rooms go, and none come. A game of games.toml is closed the same way, under any of its ids.
+    let closed = |app: Router, want: Value| async move {
+        for _ in 0..500 {
+            if send(&app, get("/v2/newgame/listings")).await.1["closed"] == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the list is never {want}");
+    };
+    *sent.lock().unwrap() = Some(list("paused"));
+    closed(app.clone(), "APP_PAUSED".into()).await;
+    assert_eq!(send(&app, get("/v2/newgame/listings")).await.1["items"], serde_json::json!([]));
+    let (st, r) = send(&app, announce()).await;
+    assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("APP_PAUSED")));
+    let join = serde_json::to_vec(&serde_json::json!({
+        "publicKey": wire::public_key_b64(&ours), "issuedAt": NOW_S, "name": "Bob", "version": "1.0.0",
+        "candidates": ["203.0.113.6:1000"], "nat": "open",
+    }))
+    .unwrap();
+    let (st, r) = send(&app, post("/v2/newgame/rooms/x/join", join.clone(), Some(wire::sign(&ours, "join", "newgame", "x", &join)))).await;
+    assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("APP_PAUSED")));
+    assert_eq!(send(&app, get("/v2/starfoxmp/listings")).await.1["closed"], "APP_PAUSED");
+    let (_, games) = send(&app, get("/v2/games")).await;
+    let ids: Vec<&str> = games["items"].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap()).collect();
+    assert!(ids.len() == 10 && !ids.contains(&"starfoxmp") && !ids.contains(&"newgame"), "{ids:?}");
+
+    // The end of the pause. And an empty list isn't believed until it keeps coming.
+    *sent.lock().unwrap() = Some(list("public"));
+    closed(app.clone(), Value::Null).await;
+    assert_eq!(send(&app, announce()).await.0, StatusCode::OK);
+    *sent.lock().unwrap() = Some(r#"{"apps":[]}"#.into());
+    until(app, "/v2/newgame/listings", StatusCode::NOT_FOUND).await;
+    assert!(empties.load(std::sync::atomic::Ordering::SeqCst) >= 5);
+}
+
 #[test]
 fn games_config() {
-    let ids: Vec<&str> = beholder::games().iter().map(|g| g.id()).collect();
+    let games = beholder::games();
+    let ids: Vec<&str> = games.iter().map(|g| g.id()).collect();
     assert_eq!(ids, ["mkwmp", "starfoxmp", "spyagentmp", "deluxekartmp", "mtfrecompmp", "diablo3mp", "opensmashmp", "forzamp", "metroidcoop", "overbright", "friendsofduty"]);
     assert!(beholder::games_from_toml("[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"\n[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"").is_err());
     assert!(beholder::games_from_toml("[[game]]\nid = \"x\"\nbuiltin = \"nope\"").is_err());

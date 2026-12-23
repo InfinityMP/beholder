@@ -23,6 +23,22 @@ the id in the URL the client used. `starfoxmp` has the alias `spaceanimalsmp` (S
 | `overbright` | room | ≤ 8 | game version, must match to join | `code` (string), `racing` (bool) |
 | `friendsofduty` | room | ≤ 64 | `<version>+<mode>`, must match to join | `key` (string), `code` (string), `r0`–`r5` (string) |
 
+**Apps.** On a network whose Identity Provider keeps a list of apps (`BEHOLDER_APPS`), every app with rooms or servers is a
+game here too, without an entry in `games.toml`: `/v2/<app id>/...`. With rooms it is a room game (≤ 64 places), else a server
+game (≤ 100000); the version must match to join, and `meta` is free within the generic rules. A game that is in `games.toml`
+keeps its rules from there, and once its app is approved, what the app says counts too:
+
+- only servers whose keys the app registered are listed, unless it takes anyone's: `403 SERVER_NOT_REGISTERED`;
+- its registered servers are official (`"official": true`) and keep their names;
+- an app with rooms and servers lists its rooms alone: a server's announce gets `403 APP_LISTS_ROOMS`;
+- while it is paused or banned it has no listings, its list has `"closed": "APP_PAUSED"` or `"APP_BANNED"`, and an announce or
+  a join gets 403 with that code. `GET /v2/games` leaves it out;
+- while it is in test it works, with at most 32 listings, and `GET /v2/games` leaves it out. Its listings are no secret:
+  whoever knows the app's id can read them.
+
+A change of the list counts within a minute or two. One that takes the listings from most games at once, or is empty, is taken
+for a fault, and counts once that has gone on for five minutes.
+
 ## 2. Signatures
 
 Every key is an Ed25519 key its owner makes (a host keeps one per install; a joiner may use a fresh
@@ -73,10 +89,10 @@ is gone.
 
 `POST /v2/<game>/withdraw` `{"publicKey","issuedAt"}` → `204` (the host closed the room).
 
-`GET /v2/<game>/listings` → `{"game","kind","items":[…]}`, most players first. Each item has
+`GET /v2/<game>/listings` → `{"game","kind","items":[…]}`, most players first (and `"closed"`, see Apps in §1). Each item has
 `id, name, region, version, players, capacity, meta, firstSeen, lastSeen`, plus `publicKey`,
 `endpoint` and (when announced) `identity` for servers, plus `"official": true` for one of the operator's own
-servers (policy `official_keys`; absent otherwise), or `nat` for rooms. **Rooms never show their candidates.**
+servers (policy `official_keys`) or of the game's own (its app); absent otherwise), or `nat` for rooms. **Rooms never show their candidates.**
 
 ## 4. Joining a room
 
@@ -104,7 +120,7 @@ needs it. Nothing else ever sees them.
 
 Per minute: 12 announces per key, 60 announces and 60 lists per address, 20 joins per address,
 30 joins per room, 120 polls per key. At most 4 listings of one game per address, 500 per game,
-2000 in all. Past a limit: `429 RATE_LIMITED` with `Retry-After`, `403 TOO_MANY_LISTINGS` or
+2000 in all; an app in test has 32, and all of those together 500. An IPv6 address counts by its /64. Past a limit: `429 RATE_LIMITED` with `Retry-After`, `403 TOO_MANY_LISTINGS` or
 `503 DIRECTORY_FULL`.
 
 ## 5a. Operator policy

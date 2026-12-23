@@ -82,10 +82,13 @@ impl AppState {
         self.dir.lock().unwrap()
     }
 
+    /// The configured game with this id or alias, else the app's.
     pub fn game(&self, id: &str) -> Option<Arc<dyn Game>> {
-        self.games.iter().find(|g| g.id() == id || g.aliases().contains(&id)).cloned()
+        let configured = self.games.iter().find(|g| g.id() == id || g.aliases().contains(&id)).cloned();
+        configured.or_else(|| self.dir().apps().game(id))
     }
 
+    /// The configured games.
     pub fn games(&self) -> &[Arc<dyn Game>] {
         &self.games
     }
@@ -153,6 +156,10 @@ pub fn refused(r: Refusal) -> Response {
         Refusal::NotFound => error(StatusCode::NOT_FOUND, "NOT_FOUND", "no such listing (it expired or was withdrawn)"),
         Refusal::NotYours => error(StatusCode::FORBIDDEN, "NOT_YOURS", "this listing belongs to another key"),
         Refusal::Banned => error(StatusCode::FORBIDDEN, "BANNED", "Beholder doesn't list this server"),
+        Refusal::Closed(why) => {
+            let (code, message) = why.says();
+            error(StatusCode::FORBIDDEN, code, message)
+        }
     }
 }
 
@@ -173,6 +180,9 @@ async fn games(State(s): State<AppState>) -> Response {
     let items: Vec<Value> = s
         .games()
         .iter()
+        .filter(|g| d.apps().closed(g.id()).is_none())
+        .cloned()
+        .chain(d.apps().shown())
         .map(|g| {
             let mut v = json!({"id": g.id(), "title": g.title(), "kind": g.kind().as_str(), "listed": d.count(g.id())});
             if !g.aliases().is_empty() {
@@ -196,6 +206,9 @@ async fn announce(State(s): State<AppState>, Path(game): Path<String>, ConnectIn
         Err(r) => return r,
     };
     let Ok(a) = serde_json::from_slice::<Announce>(&bytes) else { return invalid("body") };
+    if g.kind() == Kind::Room && a.endpoint.is_some() && s.dir().apps().game(g.id()).is_some() {
+        return error(StatusCode::FORBIDDEN, "APP_LISTS_ROOMS", "this game has rooms, so its servers aren't listed: players need the address");
+    }
     if let Err(r) = wire::check_announce(&a, g.as_ref()).and_then(|_| wire::fresh(a.issued_at, now / 1000)) {
         return rejected(r);
     }
@@ -277,18 +290,18 @@ async fn listings(State(s): State<AppState>, Path(game): Path<String>, ConnectIn
     let Some(g) = s.game(&game) else { return unknown_game() };
     let ip = s.ip(peer, &h);
     let now = s.now();
-    let items: Vec<Value> = {
+    let mut answer = json!({"game": game, "kind": g.kind().as_str()});
+    {
         let mut d = s.dir();
         if let Err(r) = d.admit(Op::List, &ip, now) {
             return refused(r);
         }
-        d.list(g.id(), now).into_iter().map(|e| listing_json(g.kind(), e)).collect()
-    };
-    (
-        [(header::CACHE_CONTROL, "public, max-age=10"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
-        Json(json!({"game": game, "kind": g.kind().as_str(), "items": items})),
-    )
-        .into_response()
+        answer["items"] = d.list(g.id(), now).into_iter().map(|e| listing_json(g.kind(), e)).collect();
+        if let Some(why) = d.apps().closed(g.id()) {
+            answer["closed"] = json!(why.says().0);
+        }
+    }
+    ([(header::CACHE_CONTROL, "public, max-age=10"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(answer)).into_response()
 }
 
 async fn join(
@@ -320,6 +333,9 @@ async fn join(
         return rejected(r);
     }
     let mut d = s.dir();
+    if let Some(why) = d.apps().closed(g.id()) {
+        return refused(Refusal::Closed(why));
+    }
     let Some(room) = d.get(g.id(), &id, now) else {
         return error(StatusCode::NOT_FOUND, "NOT_FOUND", "the room is no longer online");
     };
@@ -416,7 +432,15 @@ pub async fn serve(bind: &str, state: AppState) -> Result<(), Box<dyn std::error
             let line = {
                 let mut d = sweeper.dir();
                 d.sweep(sweeper.now());
-                sweeper.games().iter().map(|g| format!("{} {}", g.id(), d.count(g.id()))).collect::<Vec<_>>().join(", ")
+                // The configured games, and the apps that have any.
+                let mut counts: Vec<(&str, usize)> = sweeper.games().iter().map(|g| (g.id(), 0)).collect();
+                for (id, n) in d.counts() {
+                    match counts.iter_mut().find(|c| c.0 == id) {
+                        Some(c) => c.1 = n,
+                        None => counts.push((id, n)),
+                    }
+                }
+                counts.iter().map(|(id, n)| format!("{id} {n}")).collect::<Vec<_>>().join(", ")
             };
             // Counts only: never a key, address or name.
             if line != last {

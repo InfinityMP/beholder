@@ -26,9 +26,9 @@ impl Kind {
 /// One supported game. Everything but `id`, `title` and `kind` has a default.
 pub trait Game: Send + Sync + 'static {
     /// URL id: `[a-z0-9]{1,24}` (`/v2/<id>/...`).
-    fn id(&self) -> &'static str;
+    fn id(&self) -> &str;
     /// Display name.
-    fn title(&self) -> &'static str;
+    fn title(&self) -> &str;
     /// More URL ids for the same game (a renamed game keeps its old id). They share the game's list; every
     /// signature is checked over the id the client sent.
     fn aliases(&self) -> &[&'static str] {

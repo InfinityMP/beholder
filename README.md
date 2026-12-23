@@ -70,7 +70,7 @@ their own DLL. Link on Windows (llvm-mingw) with `-lunwind -lws2_32 -lbcrypt -ln
 -ladvapi32`, on Linux with `-lpthread -ldl -lm`. `crates/client/examples/smoke.rs` runs a host and a joiner
 through the real C ABI against any Beholder.
 
-**Adding a game needs no code**: one `[[game]]` entry in
+**Adding a game needs no code**: the developer registers it as an app (see `BEHOLDER_APPS` below), or it gets one `[[game]]` entry in
 [`crates/server/games.toml`](crates/server/games.toml) (id, title, kind, max capacity, version rule,
 allowed `meta` keys), then a redeploy (or point `BEHOLDER_GAMES` at your own file). Only a game
 that needs extra behaviour is a crate implementing `beholder_core::game::Game`, named there with
@@ -91,6 +91,10 @@ they announce from, their endpoint's host, or their key), and the addresses the 
 announce from. With `hide_community_names = true`, every other server is listed as "Community server".
 Beholder re-reads the file within 10 s of a change; a bad edit keeps the last good policy. The format
 is in `crates/core/src/policy.rs`.
+
+`BEHOLDER_APPS=https://id.example.net` is for a network where developers register their games: the address of its Identity
+Provider, whose list of apps Beholder reads every minute (docs/API.md §1). It needs `BEHOLDER_APPS_FILE` too, as in
+`/var/lib/beholder/apps.json`: the last good list, for a start while the Identity Provider is away.
 
 `cargo test` runs the unit tests and the end-to-end API tests (`crates/server/tests/api.rs`).
 

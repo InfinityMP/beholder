@@ -1,6 +1,8 @@
 //! The game list the `beholder` binary serves: games.toml (built in, or `BEHOLDER_GAMES`), with
 //! `builtin` entries mapped to the game crates.
 
+pub mod apps;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -49,10 +51,10 @@ struct Aliased {
 }
 
 impl Game for Aliased {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         self.game.id()
     }
-    fn title(&self) -> &'static str {
+    fn title(&self) -> &str {
         self.game.title()
     }
     fn aliases(&self) -> &[&'static str] {

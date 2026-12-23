@@ -6,6 +6,8 @@
 //! (the pass-signing seed `beholder-relay keygen` wrote) or `BEHOLDER_RELAY_KEY` (that seed inline):
 //! both or neither. `BEHOLDER_POLICY`: the operator's policy file (bans, official addresses, community
 //! names; see `beholder_core::policy`), re-read within 10 s of a change; a bad edit keeps the last good one.
+//! `BEHOLDER_APPS`: the address of the network's Identity Provider, whose apps are games here too
+//! (`beholder_core::apps`), read every minute, with `BEHOLDER_APPS_FILE`, where the last good list is kept: both or neither.
 
 use std::time::Duration;
 
@@ -56,6 +58,15 @@ async fn main() {
         eprintln!("beholder: policy {path}: {}", policy.summary());
         state.dir().set_policy(policy);
         tokio::spawn(watch_policy(path, text, state.clone()));
+    }
+    match (std::env::var("BEHOLDER_APPS"), std::env::var("BEHOLDER_APPS_FILE")) {
+        (Ok(identity), Ok(file)) if beholder::apps::address_ok(&identity) => {
+            let source = beholder::apps::Source { identity, file: file.into(), every: Duration::from_secs(60) };
+            beholder::apps::follow(source, state.clone());
+        }
+        (Ok(identity), Ok(_)) => fail(&format!("BEHOLDER_APPS {identity}: https://host, or http:// on this computer")),
+        (Err(_), Err(_)) => {}
+        _ => fail("set both BEHOLDER_APPS and BEHOLDER_APPS_FILE, or neither"),
     }
     if let Err(e) = serve(&bind, state).await {
         eprintln!("beholder: {e}");
