@@ -1,7 +1,8 @@
 //! `beholder`: serve the directory for every configured game.
 //!
 //! Environment: `BEHOLDER_BIND` (default `0.0.0.0:7100`), `BEHOLDER_TRUST_CF_CONNECTING_IP`
-//! (`true` only behind a Cloudflare tunnel), `BEHOLDER_GAMES` (a games.toml replacing the built-in one),
+//! (`true` only behind a Cloudflare tunnel), `BEHOLDER_GAMES` (a games.toml, see `games.example.toml`; needed unless
+//! `BEHOLDER_APPS` says which games there are),
 //! `BEHOLDER_RELAY_ADDR` (`ip:port` of beholder-relay's control socket) with `BEHOLDER_RELAY_KEY_FILE`
 //! (the pass-signing seed `beholder-relay keygen` wrote) or `BEHOLDER_RELAY_KEY` (that seed inline):
 //! both or neither. `BEHOLDER_POLICY`: the operator's policy file (bans, official addresses, community
@@ -27,7 +28,8 @@ async fn main() {
         Ok(path) => std::fs::read_to_string(&path)
             .map_err(|e| format!("{path}: {e}"))
             .and_then(|s| beholder::games_from_toml(&s).map_err(|e| format!("{path}: {e}"))),
-        Err(_) => Ok(beholder::games()),
+        Err(_) if std::env::var("BEHOLDER_APPS").is_ok() => Ok(Vec::new()),
+        Err(_) => Err("which ones? BEHOLDER_GAMES names a games.toml, or BEHOLDER_APPS a network with apps".into()),
     };
     let games = games.unwrap_or_else(|e| {
         eprintln!("beholder: games: {e}");

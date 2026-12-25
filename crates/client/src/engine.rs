@@ -853,7 +853,7 @@ mod tests {
     #[test]
     fn host_announces_after_stun_and_probes_a_joiner() {
         let mut h = engine(1);
-        h.host_start("metroidcoop", "Samus", "0.2.0", 4, Meta::new(), 27100, 0);
+        h.host_start("roomgame", "Ann", "0.2.0", 4, Meta::new(), 27100, 0);
         // Resolve happens before start in this test; tick sends STUN.
         assert!(h.tick(10, 1_800_000_000).is_empty());
         answer_stun(&mut h, "203.0.113.5:27100".parse().unwrap(), 20);
@@ -867,7 +867,7 @@ mod tests {
         let jobs = h.tick(50, 1_800_000_000);
         assert!(matches!(&jobs[0], Job::PollJoins { room, .. } if room == "ROOM"));
         h.done(
-            Done::Joins(Ok(vec![IncomingJoin { join_id: "j1".into(), key: "K".into(), name: "Adam".into(), candidates: vec!["198.51.100.7:40001".into()], relay: None }])),
+            Done::Joins(Ok(vec![IncomingJoin { join_id: "j1".into(), key: "K".into(), name: "Bob".into(), candidates: vec!["198.51.100.7:40001".into()], relay: None }])),
             60,
         );
         h.tick(70, 1_800_000_000);
@@ -875,7 +875,7 @@ mod tests {
         assert_eq!((parse_probe(&p), to), (Some((PROBE_PING, "j1")), "198.51.100.7:40001".parse().unwrap()));
         // The joiner's pong arrives: PeerIncoming with its key.
         assert!(h.on_packet(&probe(PROBE_PONG, "j1"), "198.51.100.7:40001".parse().unwrap(), 80));
-        assert_eq!(h.next_event(), Some(Event::PeerIncoming { addr: "198.51.100.7:40001".parse().unwrap(), key: "K".into(), name: "Adam".into(), relay: false }));
+        assert_eq!(h.next_event(), Some(Event::PeerIncoming { addr: "198.51.100.7:40001".parse().unwrap(), key: "K".into(), name: "Bob".into(), relay: false }));
         // Players change: re-announce within a second.
         h.host_update(2, None, 100);
         assert!(h.tick(500, 1_800_000_000).iter().all(|j| !matches!(j, Job::Announce { .. })));
@@ -887,7 +887,7 @@ mod tests {
     #[test]
     fn joiner_uses_the_address_that_answered() {
         let mut j = engine(2);
-        j.join_start("metroidcoop", "ROOM", "0.2.0", "Adam", 40001, 0);
+        j.join_start("roomgame", "ROOM", "0.2.0", "Bob", 40001, 0);
         j.tick(10, 1_800_000_000);
         answer_stun(&mut j, "198.51.100.7:40001".parse().unwrap(), 20);
         let jobs = j.tick(30, 1_800_000_000);
@@ -908,7 +908,7 @@ mod tests {
     fn forced_relay_skips_punching() {
         let mut j = engine(4);
         j.force_relay = true;
-        j.join_start("goldeneyemp", "ROOM", "1", "N", 40001, 0);
+        j.join_start("othergame", "ROOM", "1", "N", 40001, 0);
         j.tick(10, 1_800_000_000);
         answer_stun(&mut j, "198.51.100.7:40001".parse().unwrap(), 20);
         j.tick(30, 1_800_000_000);
@@ -923,7 +923,7 @@ mod tests {
     #[test]
     fn symmetric_nat_is_detected() {
         let mut h = engine(3);
-        h.host_start("metroidcoop", "S", "1", 4, Meta::new(), 27100, 0);
+        h.host_start("roomgame", "S", "1", 4, Meta::new(), 27100, 0);
         h.tick(10, 1);
         let mut n = 0u16;
         let mut answers = Vec::new();

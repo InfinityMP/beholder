@@ -94,7 +94,7 @@ mod tests {
         Announce {
             public_key: public_key_b64(&SigningKey::from_bytes(&[1; 32])),
             issued_at: 100,
-            name: "Samus' room".into(),
+            name: "Ann's room".into(),
             region: "sa-east".into(),
             version: "0.2.0".into(),
             players: 1,
@@ -111,12 +111,12 @@ mod tests {
     fn signatures_cover_action_game_subject_and_body() {
         let key = SigningKey::from_bytes(&[9; 32]);
         let pk = public_key_b64(&key);
-        let sig = sign(&key, "join", "metroidcoop", "abc", b"{}");
-        assert_eq!(verify(&pk, &sig, "join", "metroidcoop", "abc", b"{}"), Ok(()));
-        assert_eq!(verify(&pk, &sig, "join", "metroidcoop", "abd", b"{}"), Err(Reject::Signature));
-        assert_eq!(verify(&pk, &sig, "join", "goldeneyemp", "abc", b"{}"), Err(Reject::Signature));
-        assert_eq!(verify(&pk, &sig, "announce", "metroidcoop", "abc", b"{}"), Err(Reject::Signature));
-        assert_eq!(verify(&pk, &sig, "join", "metroidcoop", "abc", b"{ }"), Err(Reject::Signature));
+        let sig = sign(&key, "join", "roomgame", "abc", b"{}");
+        assert_eq!(verify(&pk, &sig, "join", "roomgame", "abc", b"{}"), Ok(()));
+        assert_eq!(verify(&pk, &sig, "join", "roomgame", "abd", b"{}"), Err(Reject::Signature));
+        assert_eq!(verify(&pk, &sig, "join", "othergame", "abc", b"{}"), Err(Reject::Signature));
+        assert_eq!(verify(&pk, &sig, "announce", "roomgame", "abc", b"{}"), Err(Reject::Signature));
+        assert_eq!(verify(&pk, &sig, "join", "roomgame", "abc", b"{ }"), Err(Reject::Signature));
     }
 
     #[test]
@@ -190,9 +190,9 @@ mod tests {
 
     #[test]
     fn endpoint_rules() {
-        assert!(valid_endpoint("https://mkw.anarqz.dev"));
+        assert!(valid_endpoint("https://play.example.net"));
         assert!(valid_endpoint("http://216.128.169.210:7000"));
-        for bad in ["https://mkw.anarqz.dev/", "http://192.168.1.5:7000", "https://localhost", "ftp://a.b"] {
+        for bad in ["https://play.example.net/", "http://192.168.1.5:7000", "https://localhost", "ftp://a.b"] {
             assert!(!valid_endpoint(bad), "{bad}");
         }
     }

@@ -1,6 +1,5 @@
 //! Games defined in configuration (games.toml) instead of code: id, title, kind, capacity, the
-//! version rule and the `meta` keys a listing may carry. Most games need nothing else; a game
-//! with special behaviour (MKWMP's v1 API) is a crate and is named with `builtin`.
+//! version rule and the `meta` keys a listing may carry.
 
 use std::collections::BTreeMap;
 
@@ -39,9 +38,6 @@ pub enum MetaType {
 #[serde(deny_unknown_fields)]
 pub struct GameDef {
     pub id: String,
-    /// A game implemented in code (e.g. `mkwmp`); every other field is then ignored but `id`.
-    #[serde(default)]
-    pub builtin: Option<String>,
     #[serde(default)]
     pub title: String,
     /// More URL ids for this game, e.g. its new id after a rename (or the old one). Same list.
@@ -56,6 +52,10 @@ pub struct GameDef {
     /// Allowed `meta` keys and their types. Absent: any meta within the generic rules.
     #[serde(default)]
     pub meta: Option<BTreeMap<String, MetaType>>,
+    /// The server game whose released servers and mods still speak the first API: the first line of what they sign there
+    /// (`crate::v1`). One game at most.
+    #[serde(default)]
+    pub v1: Option<String>,
 }
 
 fn default_capacity() -> u32 {
@@ -75,7 +75,7 @@ pub fn id_ok(id: &str) -> bool {
 
 /// A games.toml entry's `aliases`, checked (at most 4, each a valid id other than the game's own) and leaked once
 /// at start, like the other strings the trait hands out.
-pub fn aliases_of(id: &str, aliases: &[String]) -> Result<Vec<&'static str>, String> {
+fn aliases_of(id: &str, aliases: &[String]) -> Result<Vec<&'static str>, String> {
     if aliases.len() > 4 || aliases.iter().any(|a| !id_ok(a) || a == id) {
         return Err(format!("game `{id}`: at most 4 aliases, each 1-24 of [a-z0-9] and not its own id"));
     }
@@ -91,6 +91,7 @@ pub struct Defined {
     max_capacity: u32,
     version: VersionRule,
     meta: Option<BTreeMap<String, MetaType>>,
+    v1: Option<&'static str>,
 }
 
 impl Defined {
@@ -115,6 +116,9 @@ impl Defined {
                 return Err(format!("game `{}`: at most {} meta keys of [A-Za-z0-9]{{1,24}}", d.id, crate::wire::MAX_META));
             }
         }
+        if d.v1.as_ref().is_some_and(|v| kind != Kind::Server || v.is_empty() || v.len() > 64 || !v.bytes().all(|b| b.is_ascii_graphic())) {
+            return Err(format!("game `{}`: v1 is the first line that a server game's v1 announcements sign", d.id));
+        }
         Ok(Self {
             id: Box::leak(d.id.clone().into_boxed_str()),
             title: Box::leak(d.title.clone().into_boxed_str()),
@@ -123,6 +127,7 @@ impl Defined {
             max_capacity: d.max_capacity,
             version: d.version,
             meta: d.meta.clone(),
+            v1: d.v1.as_ref().map(|v| &*Box::leak(v.clone().into_boxed_str())),
         })
     }
 }
@@ -162,6 +167,9 @@ impl Game for Defined {
             VersionRule::Any => true,
         }
     }
+    fn routes(&self, state: crate::http::AppState) -> Option<axum::Router> {
+        self.v1.map(|domain| crate::v1::router(state, self.id, domain))
+    }
 }
 
 #[cfg(test)]
@@ -173,8 +181,8 @@ mod tests {
         let f: GamesFile = toml::from_str(
             r#"
             [[game]]
-            id = "metroidcoop"
-            title = "MetroidCoop"
+            id = "roomgame"
+            title = "Room Game"
             kind = "room"
             max_capacity = 4
             [game.meta]
@@ -184,7 +192,7 @@ mod tests {
         )
         .unwrap();
         let g = Defined::new(&f.game[0]).unwrap();
-        assert_eq!((g.id(), g.kind(), g.max_capacity()), ("metroidcoop", Kind::Room, 4));
+        assert_eq!((g.id(), g.kind(), g.max_capacity()), ("roomgame", Kind::Room, 4));
         let ok = Meta::from([("ingame".into(), MetaValue::Bool(true))]);
         assert_eq!(g.check_meta(&ok), Ok(()));
         let bad = Meta::from([("ingame".into(), MetaValue::Str("yes".into()))]);
@@ -217,6 +225,16 @@ id = "x"
 title = "x"
 kind = "room"
 aliases = ["Bad-Id"]"#,
+            r#"[[game]]
+id = "x"
+title = "x"
+kind = "room"
+v1 = "x-announce-v1""#,
+            r#"[[game]]
+id = "x"
+title = "x"
+kind = "server"
+v1 = "two\nlines""#,
         ] {
             let f: GamesFile = toml::from_str(t).unwrap();
             assert!(Defined::new(&f.game[0]).is_err(), "{t}");

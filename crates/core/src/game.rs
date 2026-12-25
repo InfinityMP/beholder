@@ -5,10 +5,10 @@ use crate::wire::{default_version_ok, Meta};
 /// The two shapes a game can take on Beholder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// A dedicated server with a public endpoint (MKWMP, ForzaMP). Listed with its endpoint;
+    /// A dedicated server with a public endpoint. Listed with its endpoint;
     /// players connect to it directly.
     Server,
-    /// A game hosted by a player, usually behind a home router (BountyHunterMP, SpyAgentMP).
+    /// A game hosted by a player, usually behind a home router.
     /// Listed without any address; a joiner asks Beholder to introduce it to the host, and the
     /// two punch through their NATs (or meet at the relay).
     Room,
@@ -51,7 +51,7 @@ pub trait Game: Send + Sync + 'static {
     fn compatible(&self, host_version: &str, joiner_version: &str) -> bool {
         host_version == joiner_version
     }
-    /// Extra routes (MKWMP keeps its v1 API this way).
+    /// Extra routes (`crate::v1` for the game that says so).
     fn routes(&self, _state: crate::http::AppState) -> Option<axum::Router> {
         None
     }

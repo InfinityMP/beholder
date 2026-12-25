@@ -46,7 +46,7 @@ int  bh_init(const char *data_dir, const char *base_url);
 /* Stops and joins the worker thread and frees everything; call before unloading the module. */
 void bh_shutdown(void);
 
-/* Host. meta_json: flat JSON object or NULL (MetroidCoop: {"gameVersion":"2.1.0","ingame":false}). */
+/* Host. meta_json: flat JSON object or NULL (as in {"gameVersion":"2.1.0","ingame":false}). */
 int  bh_host_start(const char *game, const char *name, const char *version, int capacity, const char *meta_json, int port);
 void bh_host_update(int players, const char *meta_json /* NULL = unchanged */);
 void bh_host_stop(void);

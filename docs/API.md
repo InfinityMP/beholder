@@ -5,23 +5,12 @@ Base URL: `https://beholder.anarqz.dev`. JSON everywhere. Errors are
 
 ## 1. Games
 
-`GET /v2/games` → `{"items":[{"id","title","kind","listed","aliases"?}]}`. The games and their rules come
-from `crates/server/games.toml` (or `BEHOLDER_GAMES`).
+`GET /v2/games` → `{"items":[{"id","title","kind","listed","aliases"?}]}`. The games come from the network's apps (below) and
+from the operator's `games.toml` (`BEHOLDER_GAMES`), which says for each game: `kind`, the highest capacity, whether the version must match
+to join, the `meta` keys that a listing may carry, and more ids. [`games.example.toml`](../crates/server/games.example.toml) explains it.
 
-A game's `aliases` are more ids for the same game: `/v2/<alias>/...` reaches the same list, and every signature covers
-the id in the URL the client used. `starfoxmp` has the alias `spaceanimalsmp` (SpaceAnimalsMP's id since its rename).
-
-| id | kind | capacity | `version` | `meta` |
-|---|---|---|---|---|
-| `mkwmp` | server | ≤ 100000 | release | `queued` (int) |
-| `starfoxmp` (alias `spaceanimalsmp`) | server | ≤ 100000 | release | `queued` (int) |
-| `forzamp` | server | ≤ 10000 | release | free (generic rules) |
-| `metroidcoop` | room | ≤ 4 | mod version, must match to join | `gameVersion` (string), `ingame` (bool) |
-| `spyagentmp` | server | ≤ 100000 | release | `queued` (int) |
-| `deluxekartmp` | server | ≤ 100000 | release | `queued` (int) |
-| `mtfrecompmp` | server | ≤ 100000 | release | `queued` (int) |
-| `overbright` | room | ≤ 8 | game version, must match to join | `code` (string), `racing` (bool) |
-| `friendsofduty` | room | ≤ 64 | `<version>+<mode>`, must match to join | `key` (string), `code` (string), `r0`–`r5` (string) |
+A game's `aliases` are more ids for the same game, as after a rename: `/v2/<alias>/...` reaches the same list, and every signature
+covers the id in the URL the client used.
 
 **Apps.** On a network whose Identity Provider keeps a list of apps (`BEHOLDER_APPS`), every app with rooms or servers is a
 game here too, without an entry in `games.toml`: `/v2/<app id>/...`. With rooms it is a room game (≤ 64 places), else a server
@@ -70,7 +59,7 @@ leaves the list and joins to it get `404 NOT_FOUND`, a check-in brings it back, 
 is gone.
 
 ```json
-{"publicKey":"…","issuedAt":1800000000,"name":"Samus","region":"sa-east","version":"0.2.0",
+{"publicKey":"…","issuedAt":1800000000,"name":"Ann","region":"sa-east","version":"0.2.0",
  "players":1,"capacity":4,"meta":{"gameVersion":"2.1.0"},
  "candidates":["203.0.113.5:27100","192.168.1.20:27100"],"nat":"restricted"}
 ```
@@ -97,7 +86,7 @@ servers (policy `official_keys`) or of the game's own (its app); absent otherwis
 ## 4. Joining a room
 
 1. **Joiner** → `POST /v2/<game>/rooms/<id>/join`:
-   `{"publicKey","issuedAt","name":"Adam","version":"0.2.0","candidates":["198.51.100.7:40001"],"nat":"restricted"}`
+   `{"publicKey","issuedAt","name":"Bob","version":"0.2.0","candidates":["198.51.100.7:40001"],"nat":"restricted"}`
    → `200 {"joinId","host":{"candidates":[…],"nat"},"punchForSecs":30}`.
    `409 INCOMPATIBLE` (with `hostVersion`), `409 ROOM_FULL`, `404 NOT_FOUND`.
 2. **Host**, always while its room is open: `GET /v2/<game>/rooms/<id>/joins?wait=25` with headers
@@ -111,7 +100,7 @@ servers (policy `official_keys`) or of the game's own (its app); absent otherwis
    If nothing gets through in ~3 s, the joiner switches to the relay (§7).
 
 When Beholder runs a relay, the join answer and each poll item also carry
-`"relay":{"addr":"216.238.102.237:7710","token":"…"}`: that side's pass for this join.
+`"relay":{"addr":"203.0.113.9:7710","token":"…"}`: that side's pass for this join.
 
 A join reveals the host's candidates to that joiner, and the joiner's to the host: peer-to-peer
 needs it. Nothing else ever sees them.
@@ -135,11 +124,21 @@ try the operator's own servers first; v1 is unchanged. With `hide_community_name
 server is listed with the name `Community server` (v2 and v1); rooms keep their names. Clients
 should show `name` as given.
 
-## 6. MKWMP v1
+## 6. The first API (v1)
 
-`POST /beholder/v1/announce` and `GET /beholder/v1/servers` are unchanged from MKWMP's
-`docs/contracts/BEHOLDER_API.md` (domain `mkwmp-beholder-announce-v1`). They read and write the
-`mkwmp` listings, so v1 and v2 show the same servers.
+From when a Beholder had one game. One server game of `games.toml` may have it, so that its released servers and mods keep working:
+its `v1` is the first line of the text that they sign. It reads and writes that game's listings, so v1 and v2 show the same servers.
+
+`POST /beholder/v1/announce` → `204`. Every field is needed, and no other is taken:
+
+```json
+{"kind":"server","publicKey":"…","endpoint":"https://play.example.net","name":"Example","region":"sa-east","version":"1.3.0",
+ "capacity":50,"seated":3,"queued":0,"issuedAt":1800000000,"signature":"…"}
+```
+
+`signature` is the Ed25519 signature, in base64, of the game's `v1` and then the fields in this order but the signature, one per line.
+
+`GET /beholder/v1/servers` → `{"items":[{"publicKey","name","endpoint","region","version","capacity","seated","queued","firstSeen","lastSeen"}]}`.
 
 ## 7. Relay
 

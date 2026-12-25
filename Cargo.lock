@@ -93,7 +93,6 @@ dependencies = [
  "axum",
  "base64",
  "beholder-core",
- "beholder-mkwmp",
  "ed25519-dalek",
  "http-body-util",
  "serde_json",
@@ -135,21 +134,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "toml",
- "tower",
-]
-
-[[package]]
-name = "beholder-mkwmp"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64",
- "beholder-core",
- "ed25519-dalek",
- "http-body-util",
- "serde",
- "serde_json",
- "tokio",
  "tower",
 ]
 

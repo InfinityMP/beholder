@@ -52,7 +52,7 @@ fn main() {
     let sock = UdpSocket::bind("0.0.0.0:0").unwrap();
     sock.set_nonblocking(true).unwrap();
     let port = sock.local_addr().unwrap().port() as i32;
-    let game = CString::new("metroidcoop").unwrap();
+    let game = CString::new("roomgame").unwrap();
     let ver = CString::new("0.2.0").unwrap();
     let start = Instant::now();
     let mut peer: Option<SocketAddrV4> = None;

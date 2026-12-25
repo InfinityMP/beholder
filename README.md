@@ -8,19 +8,8 @@
 
 [![Discord](https://img.shields.io/badge/Discord-Join%20Infinity-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/tseGvPmBED)
 
-Beholder is one small Rust service that lists online games for every Infinity project:
-
-| Game | Kind | How players connect |
-|---|---|---|
-| [MKWRecompMP](https://github.com/InfinityMP/MKWRecompMP) | `server` | dedicated seat servers announce their public endpoint |
-| [SpaceAnimalsMP](https://github.com/InfinityMP/SpaceAnimalsMP) | `server` | dedicated seat servers announce their public endpoint |
-| [ForzaMP](https://github.com/InfinityMP/InfinityHorizon) | `server` | self-hosted nodes announce their public endpoint |
-| [BountyHunterMP](https://github.com/InfinityMP/BountyHunterMP) | `room` | a player presses **Host**; others pick the room and punch through |
-| SpyAgentMP | `server` | dedicated seat servers announce their public endpoint |
-| DeluxeKartMP | `server` | dedicated seat servers announce their public endpoint |
-| MTFRecompMP | `server` | dedicated seat servers announce their public endpoint |
-| [Overbright](https://github.com/InfinityMP/overbright) | `room` | a player opens a lobby; others pick it and join with its room code, through the game's own meeting server |
-| Friends of Duty | `room` | a player hosts; others pick the room, punch through (or use the relay) and say hello on an encrypted line |
+Beholder is one small Rust service that lists online games, for any number of games. It knows none of them: which there are, and what
+a listing of each may say, comes from the network's list of apps and from the operator's file.
 
 - **`server` listings** carry an endpoint; players connect to it directly.
 - **`room` listings** are games hosted by a player, usually behind a home router. They are listed
@@ -31,17 +20,15 @@ Beholder is one small Rust service that lists online games for every Infinity pr
 - Everything is signed with Ed25519 keys the senders make themselves; nothing is stored on disk;
   nothing but listing counts is logged.
 
-The HTTP API is in **[docs/API.md](docs/API.md)**. MKWMP's original v1 API
-(`/beholder/v1/announce`, `/beholder/v1/servers`) is still served, so released MKWMP servers and
-mods keep working.
+The HTTP API is in **[docs/API.md](docs/API.md)**. The first API (`/beholder/v1/...`), from before there were several games, is
+still there for the one game whose released servers and mods speak it.
 
 ## Layout
 
 ```
 crates/proto         the wire format (bodies, rules, signatures), shared by server and client
 crates/core          the game-agnostic part: listings, signatures, limits, room joins, HTTP API
-crates/mkwmp         MKWMP, a builtin game (it also serves MKWMP's v1 API)
-crates/server        the `beholder` binary and games.toml
+crates/server        the `beholder` binary, and an example of games.toml
 crates/client        the game side: a static library with a C ABI (crates/client/include/beholder.h)
 crates/relay         `beholder-relay`: the UDP fallback for players whose NATs won't punch
 ```
@@ -82,17 +69,17 @@ has it: link with `-Wl,--gc-sections`, and look at your finished program before 
 nothing). The calls stay the same, and a build that brings `ring` back through another crate's `ureq` doesn't compile.
 
 **Adding a game needs no code**: the developer registers it as an app (see `BEHOLDER_APPS` below), or it gets one `[[game]]` entry in
-[`crates/server/games.toml`](crates/server/games.toml) (id, title, kind, max capacity, version rule,
-allowed `meta` keys), then a redeploy (or point `BEHOLDER_GAMES` at your own file). Only a game
-that needs extra behaviour is a crate implementing `beholder_core::game::Game`, named there with
-`builtin` (MKWMP, for its v1 API).
+the operator's games.toml (id, title, kind, max capacity, version rule, allowed `meta` keys):
+[`games.example.toml`](crates/server/games.example.toml).
 
 ## Run it
 
 ```bash
-cargo run -p beholder                       # http://0.0.0.0:7100
-BEHOLDER_BIND=127.0.0.1:7100 cargo run -p beholder
+BEHOLDER_GAMES=crates/server/games.example.toml cargo run -p beholder       # http://0.0.0.0:7100; BEHOLDER_BIND says where else
 ```
+
+`BEHOLDER_GAMES` names the file of games. It is needed unless `BEHOLDER_APPS` (below) says which games there are; with both, a game in the
+file keeps the rules it has there.
 
 `BEHOLDER_TRUST_CF_CONNECTING_IP=true` makes the per-address limits use `CF-Connecting-IP`: set it
 only behind a Cloudflare tunnel, where every TCP peer is the tunnel.
@@ -114,6 +101,6 @@ Provider, whose list of apps Beholder reads every minute (docs/API.md §1). It n
 - **The game side**, `crates/client` and `crates/proto` (what games link or ship as
   `beholder.dll` / `libbeholder.so`): **MIT**, see [LICENSE-MIT](LICENSE-MIT). A game of any
   licence can bundle it; ship `THIRD_PARTY_NOTICES.txt` from the release next to it.
-- **Everything else** (the server, the relay, MKWMP's crate): AGPL-3.0-or-later, see [LICENSE](LICENSE).
+- **Everything else** (the server, the relay): AGPL-3.0-or-later, see [LICENSE](LICENSE).
   Whoever runs a changed Beholder for others offers them its source. Earlier versions were under the
   GPL-3.0-or-later, and stay so.

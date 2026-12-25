@@ -1,4 +1,4 @@
-//! The whole API through the router: MKWMP's v1 next to v2, and a room join end to end.
+//! The whole API through the router: the first API next to v2, and a room join end to end.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Request, StatusCode};
 use axum::Router;
+use beholder_core::game::Game;
 use beholder_core::http::{router, AppState, Relay};
 use beholder_core::wire::{self, Announce, Join, Meta, Nat};
 use ed25519_dalek::SigningKey;
@@ -17,13 +18,18 @@ use tower::ServiceExt;
 
 const NOW_S: u64 = 1_800_000_000;
 
+/// games.example.toml's: made up.
+fn games() -> Vec<Arc<dyn Game>> {
+    beholder::games_from_toml(include_str!("../games.example.toml")).unwrap()
+}
+
 fn relay_key() -> SigningKey {
     SigningKey::from_bytes(&[11; 32])
 }
 
 fn app() -> Router {
     let t = Arc::new(AtomicU64::new(NOW_S * 1000));
-    let state = AppState::new(beholder::games(), false, Arc::new(move || t.load(Ordering::Relaxed)))
+    let state = AppState::new(games(), false, Arc::new(move || t.load(Ordering::Relaxed)))
         .with_relay(Relay { addr: "203.0.113.9:7710".into(), key: relay_key() });
     router(state).layer(MockConnectInfo(SocketAddr::from(([198, 51, 100, 7], 4000))))
 }
@@ -48,16 +54,16 @@ fn get(uri: &str) -> Request<Body> {
 }
 
 #[tokio::test]
-async fn mkwmp_v1_and_v2_list_the_same_servers() {
+async fn v1_and_v2_list_the_same_servers() {
     let app = app();
     let key = SigningKey::from_bytes(&[3; 32]);
-    let a = beholder_mkwmp::v1::Announce::signed(
+    let a = beholder_core::v1::Announce::signed("firstgame-announce-v1",
         &key,
-        beholder_mkwmp::v1::Announce {
+        beholder_core::v1::Announce {
             kind: "server".into(),
             public_key: String::new(),
-            endpoint: "https://mkw.example.net".into(),
-            name: "MKWMP Official".into(),
+            endpoint: "https://play.example.net".into(),
+            name: "Example Official".into(),
             region: "sa-east".into(),
             version: "1.8.0".into(),
             capacity: 50,
@@ -73,10 +79,10 @@ async fn mkwmp_v1_and_v2_list_the_same_servers() {
     let (st, v1) = send(&app, get("/beholder/v1/servers")).await;
     assert_eq!(st, StatusCode::OK);
     let s = &v1["items"][0];
-    assert_eq!((s["name"].as_str(), s["seated"].as_u64(), s["queued"].as_u64()), (Some("MKWMP Official"), Some(7), Some(2)));
-    assert_eq!(s["endpoint"], "https://mkw.example.net");
+    assert_eq!((s["name"].as_str(), s["seated"].as_u64(), s["queued"].as_u64()), (Some("Example Official"), Some(7), Some(2)));
+    assert_eq!(s["endpoint"], "https://play.example.net");
 
-    let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
+    let (_, v2) = send(&app, get("/v2/firstgame/listings")).await;
     assert_eq!(v2["kind"], "server");
     assert_eq!(v2["items"][0]["players"], 7);
     assert_eq!(v2["items"][0]["meta"]["queued"], 2);
@@ -88,30 +94,29 @@ async fn mkwmp_v1_and_v2_list_the_same_servers() {
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
-/// MKWRecompMP's new id is an alias of the builtin mkwmp: a v2 announce through it is the same server list, which
-/// the v1 API (released 2.0.x mods and servers) lists too.
+/// A renamed game: a v2 announce through its new id is in the same list, which the first API shows too.
 #[tokio::test]
-async fn the_builtin_mkwmp_takes_its_alias_and_v1_lists_it() {
+async fn the_first_apis_game_takes_its_alias_and_v1_lists_it() {
     let app = app();
     let key = SigningKey::from_bytes(&[23; 32]);
-    let body = npln_announce(&key, "https://mkw-new.example.net", None);
-    let (st, _) = send(&app, post("/v2/mkwrecompmp/announce", body.clone(), Some(wire::sign(&key, "announce", "mkwmp", "", &body)))).await;
+    let body = seat_announce(&key, "https://new.example.net", None);
+    let (st, _) = send(&app, post("/v2/renamedfirst/announce", body.clone(), Some(wire::sign(&key, "announce", "firstgame", "", &body)))).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED, "signed over the other id");
-    let (st, r) = send(&app, post("/v2/mkwrecompmp/announce", body.clone(), Some(wire::sign(&key, "announce", "mkwrecompmp", "", &body)))).await;
+    let (st, r) = send(&app, post("/v2/renamedfirst/announce", body.clone(), Some(wire::sign(&key, "announce", "renamedfirst", "", &body)))).await;
     assert_eq!(st, StatusCode::OK, "{r}");
-    for game in ["mkwmp", "mkwrecompmp"] {
+    for game in ["firstgame", "renamedfirst"] {
         let (_, list) = send(&app, get(&format!("/v2/{game}/listings"))).await;
         assert_eq!((list["game"].as_str(), list["kind"].as_str()), (Some(game), Some("server")));
-        assert_eq!(list["items"][0]["endpoint"], "https://mkw-new.example.net", "{game}");
+        assert_eq!(list["items"][0]["endpoint"], "https://new.example.net", "{game}");
     }
     let (st, v1) = send(&app, get("/beholder/v1/servers")).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(v1["items"][0]["endpoint"], "https://mkw-new.example.net");
+    assert_eq!(v1["items"][0]["endpoint"], "https://new.example.net");
     let (_, games) = send(&app, get("/v2/games")).await;
     let items = games["items"].as_array().unwrap();
-    assert_eq!(items.len(), 11);
-    let m = items.iter().find(|g| g["id"] == "mkwmp").unwrap();
-    assert_eq!((m["title"].as_str(), m["aliases"][0].as_str(), m["listed"].as_u64()), (Some("MKWRecompMP"), Some("mkwrecompmp"), Some(1)));
+    assert_eq!(items.len(), 5);
+    let m = items.iter().find(|g| g["id"] == "firstgame").unwrap();
+    assert_eq!((m["title"].as_str(), m["aliases"][0].as_str(), m["listed"].as_u64()), (Some("The First Game"), Some("renamedfirst"), Some(1)));
 }
 
 #[tokio::test]
@@ -121,7 +126,7 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
     let ann = Announce {
         public_key: wire::public_key_b64(&host),
         issued_at: NOW_S,
-        name: "Samus".into(),
+        name: "Ann".into(),
         region: "sa-east".into(),
         version: "0.2.0".into(),
         players: 1,
@@ -134,22 +139,22 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
     };
     let body = serde_json::to_vec(&ann).unwrap();
     // Unsigned, then signed for another game: refused.
-    assert_eq!(send(&app, post("/v2/metroidcoop/announce", body.clone(), None)).await.0, StatusCode::UNAUTHORIZED);
-    let wrong = wire::sign(&host, "announce", "goldeneyemp", "", &body);
-    assert_eq!(send(&app, post("/v2/metroidcoop/announce", body.clone(), Some(wrong))).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(send(&app, post("/v2/roomgame/announce", body.clone(), None)).await.0, StatusCode::UNAUTHORIZED);
+    let wrong = wire::sign(&host, "announce", "plaingame", "", &body);
+    assert_eq!(send(&app, post("/v2/roomgame/announce", body.clone(), Some(wrong))).await.0, StatusCode::UNAUTHORIZED);
     // A room game refuses an endpoint-less server shape the other way round too.
-    assert_eq!(send(&app, post("/v2/mkwmp/announce", body.clone(), Some(wire::sign(&host, "announce", "mkwmp", "", &body)))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&app, post("/v2/firstgame/announce", body.clone(), Some(wire::sign(&host, "announce", "firstgame", "", &body)))).await.0, StatusCode::BAD_REQUEST);
 
-    let sig = wire::sign(&host, "announce", "metroidcoop", "", &body);
-    let (st, r) = send(&app, post("/v2/metroidcoop/announce", body, Some(sig))).await;
+    let sig = wire::sign(&host, "announce", "roomgame", "", &body);
+    let (st, r) = send(&app, post("/v2/roomgame/announce", body, Some(sig))).await;
     assert_eq!(st, StatusCode::OK, "{r}");
     let id = r["id"].as_str().unwrap().to_string();
 
-    let (_, list) = send(&app, get("/v2/metroidcoop/listings")).await;
+    let (_, list) = send(&app, get("/v2/roomgame/listings")).await;
     let item = &list["items"][0];
     assert_eq!(item["id"], id.as_str());
     assert!(item.get("candidates").is_none() && item.get("publicKey").is_none(), "{item}");
-    assert_eq!(send(&app, get("/v2/forzamp/listings")).await.1["items"].as_array().unwrap().len(), 0);
+    assert_eq!(send(&app, get("/v2/plaingame/listings")).await.1["items"].as_array().unwrap().len(), 0);
 
     // The host waits for joins...
     let poll = {
@@ -158,10 +163,10 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
         let id = id.clone();
         tokio::spawn(async move {
             let t = NOW_S.to_string();
-            let req = Request::get(format!("/v2/metroidcoop/rooms/{id}/joins?wait=5"))
+            let req = Request::get(format!("/v2/roomgame/rooms/{id}/joins?wait=5"))
                 .header("beholder-key", wire::public_key_b64(&host))
                 .header("beholder-time", &t)
-                .header("beholder-signature", wire::sign(&host, "joins", "metroidcoop", &id, t.as_bytes()))
+                .header("beholder-signature", wire::sign(&host, "joins", "roomgame", &id, t.as_bytes()))
                 .body(Body::empty())
                 .unwrap();
             send(&app, req).await
@@ -174,18 +179,18 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
     let mut j = Join {
         public_key: wire::public_key_b64(&joiner),
         issued_at: NOW_S,
-        name: "Adam".into(),
+        name: "Bob".into(),
         version: "0.1.9".into(),
         candidates: vec!["198.51.100.7:40001".into()],
         nat: Nat::Restricted,
     };
     let jb = serde_json::to_vec(&j).unwrap();
-    let uri = format!("/v2/metroidcoop/rooms/{id}/join");
-    let (st, r) = send(&app, post(&uri, jb.clone(), Some(wire::sign(&joiner, "join", "metroidcoop", &id, &jb)))).await;
+    let uri = format!("/v2/roomgame/rooms/{id}/join");
+    let (st, r) = send(&app, post(&uri, jb.clone(), Some(wire::sign(&joiner, "join", "roomgame", &id, &jb)))).await;
     assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::CONFLICT, Some("INCOMPATIBLE")));
     j.version = "0.2.0".into();
     let jb = serde_json::to_vec(&j).unwrap();
-    let (st, r) = send(&app, post(&uri, jb.clone(), Some(wire::sign(&joiner, "join", "metroidcoop", &id, &jb)))).await;
+    let (st, r) = send(&app, post(&uri, jb.clone(), Some(wire::sign(&joiner, "join", "roomgame", &id, &jb)))).await;
     assert_eq!(st, StatusCode::OK, "{r}");
     assert_eq!(r["host"]["candidates"][0], "203.0.113.5:27100");
 
@@ -194,7 +199,7 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(got["items"][0]["joinId"], r["joinId"]);
     assert_eq!(got["items"][0]["candidates"][0], "198.51.100.7:40001");
-    assert_eq!(got["items"][0]["name"], "Adam");
+    assert_eq!(got["items"][0]["name"], "Bob");
     assert_eq!(got["items"][0]["key"], wire::listing_id(&wire::public_key_b64(&joiner)).unwrap().as_str());
 
     // Both sides got a relay pass for the same session, each for its own role.
@@ -210,27 +215,27 @@ async fn a_room_is_listed_without_addresses_and_a_join_reaches_the_host() {
 
     // Only the host's key may poll.
     let t = NOW_S.to_string();
-    let req = Request::get(format!("/v2/metroidcoop/rooms/{id}/joins"))
+    let req = Request::get(format!("/v2/roomgame/rooms/{id}/joins"))
         .header("beholder-key", wire::public_key_b64(&joiner))
         .header("beholder-time", &t)
-        .header("beholder-signature", wire::sign(&joiner, "joins", "metroidcoop", &id, t.as_bytes()))
+        .header("beholder-signature", wire::sign(&joiner, "joins", "roomgame", &id, t.as_bytes()))
         .body(Body::empty())
         .unwrap();
     assert_eq!(send(&app, req).await.0, StatusCode::FORBIDDEN);
 
     // Withdrawn: gone from the list.
     let w = serde_json::to_vec(&serde_json::json!({"publicKey": wire::public_key_b64(&host), "issuedAt": NOW_S})).unwrap();
-    let (st, _) = send(&app, post("/v2/metroidcoop/withdraw", w.clone(), Some(wire::sign(&host, "withdraw", "metroidcoop", "", &w)))).await;
+    let (st, _) = send(&app, post("/v2/roomgame/withdraw", w.clone(), Some(wire::sign(&host, "withdraw", "roomgame", "", &w)))).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert_eq!(send(&app, get("/v2/metroidcoop/listings")).await.1["items"].as_array().unwrap().len(), 0);
+    assert_eq!(send(&app, get("/v2/roomgame/listings")).await.1["items"].as_array().unwrap().len(), 0);
     let (_, games) = send(&app, get("/v2/games")).await;
-    assert_eq!(games["items"].as_array().unwrap().len(), 11);
+    assert_eq!(games["items"].as_array().unwrap().len(), 5);
 }
 
-/// Friends of Duty's room: `<version>+<mode>`, up to 64 places, its key, its code (the launcher joins by it) and six
-/// 48-char pieces of room details.
+/// A room with much to say: `<version>+<mode>`, up to 64 places, its key, its code (a launcher joins by it) and six 48-char
+/// pieces of details.
 #[tokio::test]
-async fn a_friendsofduty_room_lists_with_its_key_and_details() {
+async fn a_room_lists_with_its_key_and_details() {
     let app = app();
     let host = SigningKey::from_bytes(&[31; 32]);
     let mut meta = Meta::from([
@@ -256,17 +261,17 @@ async fn a_friendsofduty_room_lists_with_its_key_and_details() {
     };
     let announce = |a: &Announce| {
         let body = serde_json::to_vec(a).unwrap();
-        let sig = wire::sign(&host, "announce", "friendsofduty", "", &body);
-        post("/v2/friendsofduty/announce", body, Some(sig))
+        let sig = wire::sign(&host, "announce", "bigrooms", "", &body);
+        post("/v2/bigrooms/announce", body, Some(sig))
     };
     let (st, r) = send(&app, announce(&ann)).await;
     assert_eq!(st, StatusCode::OK, "{r}");
-    let (_, list) = send(&app, get("/v2/friendsofduty/listings")).await;
+    let (_, list) = send(&app, get("/v2/bigrooms/listings")).await;
     assert_eq!((list["kind"].as_str(), list["items"][0]["version"].as_str()), (Some("room"), Some("0.1.0+classic")));
     assert_eq!(list["items"][0]["meta"]["r5"].as_str().map(str::len), Some(48));
     assert_eq!(list["items"][0]["meta"]["code"], "ABCD-1234");
 
-    // More places than the game allows, a key it doesn't know (r6 is gone), or a piece over 48: refused.
+    // More places than the game allows, a key it doesn't know (there is no r6), or a piece over 48: refused.
     ann.capacity = 65;
     assert_eq!(send(&app, announce(&ann)).await.0, StatusCode::BAD_REQUEST);
     ann.capacity = 64;
@@ -279,12 +284,12 @@ async fn a_friendsofduty_room_lists_with_its_key_and_details() {
     assert_eq!(send(&app, announce(&ann)).await.0, StatusCode::BAD_REQUEST);
 }
 
-/// The body an NPLN seat server sends (NobodyPlaysLonelyNow rust/seat/src/announce.rs), plus `identity` when given.
-fn npln_announce(key: &SigningKey, endpoint: &str, identity: Option<&str>) -> Vec<u8> {
+/// The body a seat server sends, plus `identity` when given.
+fn seat_announce(key: &SigningKey, endpoint: &str, identity: Option<&str>) -> Vec<u8> {
     let mut v = serde_json::json!({
         "publicKey": wire::public_key_b64(key),
         "issuedAt": NOW_S,
-        "name": "INFINITY OFFICIAL",
+        "name": "EXAMPLE OFFICIAL",
         "region": "sa-east",
         "version": "0.1.1",
         "players": 3,
@@ -303,32 +308,31 @@ async fn one_server_lists_several_games_with_its_identity_provider() {
     let app = app();
     let key = SigningKey::from_bytes(&[7; 32]);
     let idp = "https://id.example.net:7999";
-    for (game, endpoint) in [("mkwmp", "https://play.example.net:8000"), ("starfoxmp", "https://play.example.net:8001")] {
-        let body = npln_announce(&key, endpoint, Some(idp));
+    for (game, endpoint) in [("firstgame", "https://play.example.net:8000"), ("seatgame", "https://play.example.net:8001")] {
+        let body = seat_announce(&key, endpoint, Some(idp));
         let (st, r) = send(&app, post(&format!("/v2/{game}/announce"), body.clone(), Some(wire::sign(&key, "announce", game, "", &body)))).await;
         assert_eq!(st, StatusCode::OK, "{game}: {r}");
         let (_, list) = send(&app, get(&format!("/v2/{game}/listings"))).await;
         let item = &list["items"][0];
-        assert_eq!((item["name"].as_str(), item["endpoint"].as_str(), item["identity"].as_str()), (Some("INFINITY OFFICIAL"), Some(endpoint), Some(idp)), "{game}");
+        assert_eq!((item["name"].as_str(), item["endpoint"].as_str(), item["identity"].as_str()), (Some("EXAMPLE OFFICIAL"), Some(endpoint), Some(idp)), "{game}");
     }
 
     // A server without an Identity Provider is listed without the field, as before.
     let other = SigningKey::from_bytes(&[8; 32]);
-    let body = npln_announce(&other, "https://sf.example.net", None);
-    let (st, _) = send(&app, post("/v2/starfoxmp/announce", body.clone(), Some(wire::sign(&other, "announce", "starfoxmp", "", &body)))).await;
+    let body = seat_announce(&other, "https://own.example.net", None);
+    let (st, _) = send(&app, post("/v2/seatgame/announce", body.clone(), Some(wire::sign(&other, "announce", "seatgame", "", &body)))).await;
     assert_eq!(st, StatusCode::OK);
-    let (_, list) = send(&app, get("/v2/starfoxmp/listings")).await;
-    let plain = list["items"].as_array().unwrap().iter().find(|i| i["endpoint"] == "https://sf.example.net").expect("listed");
+    let (_, list) = send(&app, get("/v2/seatgame/listings")).await;
+    let plain = list["items"].as_array().unwrap().iter().find(|i| i["endpoint"] == "https://own.example.net").expect("listed");
     assert!(plain.get("identity").is_none(), "{plain}");
 
     // An identity that is not a public http(s)://host[:port] is refused.
-    let body = npln_announce(&other, "https://sf.example.net", Some("http://192.168.1.5:7999"));
-    let (st, r) = send(&app, post("/v2/starfoxmp/announce", body.clone(), Some(wire::sign(&other, "announce", "starfoxmp", "", &body)))).await;
+    let body = seat_announce(&other, "https://own.example.net", Some("http://192.168.1.5:7999"));
+    let (st, r) = send(&app, post("/v2/seatgame/announce", body.clone(), Some(wire::sign(&other, "announce", "seatgame", "", &body)))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{r}");
 }
 
-/// SpaceAnimalsMP's new id is an alias of starfoxmp: one list under both ids, and each signature covers the id the
-/// client sent (released 0.3.0 mods and the running server keep saying starfoxmp).
+/// A new id is an alias of the old one: one list under both, and each signature covers the id the client sent.
 #[tokio::test]
 async fn an_alias_is_the_same_game_and_signs_its_own_id() {
     let app = app();
@@ -336,17 +340,17 @@ async fn an_alias_is_the_same_game_and_signs_its_own_id() {
     let old = SigningKey::from_bytes(&[22; 32]);
 
     // Signed over the other id: refused.
-    let body = npln_announce(&new, "https://new.example.net", None);
-    let (st, _) = send(&app, post("/v2/spaceanimalsmp/announce", body.clone(), Some(wire::sign(&new, "announce", "starfoxmp", "", &body)))).await;
+    let body = seat_announce(&new, "https://new.example.net", None);
+    let (st, _) = send(&app, post("/v2/renamedseat/announce", body.clone(), Some(wire::sign(&new, "announce", "seatgame", "", &body)))).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
     // One server through each id: both lists show both, and each answer names the id it was asked by.
-    let (st, r) = send(&app, post("/v2/spaceanimalsmp/announce", body.clone(), Some(wire::sign(&new, "announce", "spaceanimalsmp", "", &body)))).await;
+    let (st, r) = send(&app, post("/v2/renamedseat/announce", body.clone(), Some(wire::sign(&new, "announce", "renamedseat", "", &body)))).await;
     assert_eq!(st, StatusCode::OK, "{r}");
-    let body = npln_announce(&old, "https://old.example.net", None);
-    let (st, r) = send(&app, post("/v2/starfoxmp/announce", body.clone(), Some(wire::sign(&old, "announce", "starfoxmp", "", &body)))).await;
+    let body = seat_announce(&old, "https://old.example.net", None);
+    let (st, r) = send(&app, post("/v2/seatgame/announce", body.clone(), Some(wire::sign(&old, "announce", "seatgame", "", &body)))).await;
     assert_eq!(st, StatusCode::OK, "{r}");
-    for game in ["starfoxmp", "spaceanimalsmp"] {
+    for game in ["seatgame", "renamedseat"] {
         let (st, list) = send(&app, get(&format!("/v2/{game}/listings"))).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(list["game"], game);
@@ -356,15 +360,15 @@ async fn an_alias_is_the_same_game_and_signs_its_own_id() {
     }
     let (_, games) = send(&app, get("/v2/games")).await;
     let items = games["items"].as_array().unwrap();
-    assert_eq!(items.len(), 11, "an alias is not a game of its own");
-    let sf = items.iter().find(|g| g["id"] == "starfoxmp").unwrap();
-    assert_eq!((sf["aliases"][0].as_str(), sf["listed"].as_u64()), (Some("spaceanimalsmp"), Some(2)));
+    assert_eq!(items.len(), 5, "an alias is not a game of its own");
+    let sf = items.iter().find(|g| g["id"] == "seatgame").unwrap();
+    assert_eq!((sf["aliases"][0].as_str(), sf["listed"].as_u64()), (Some("renamedseat"), Some(2)));
 
     // Withdrawn through the old id, gone from the new one too.
     let w = serde_json::to_vec(&serde_json::json!({"publicKey": wire::public_key_b64(&new), "issuedAt": NOW_S})).unwrap();
-    let (st, _) = send(&app, post("/v2/starfoxmp/withdraw", w.clone(), Some(wire::sign(&new, "withdraw", "starfoxmp", "", &w)))).await;
+    let (st, _) = send(&app, post("/v2/seatgame/withdraw", w.clone(), Some(wire::sign(&new, "withdraw", "seatgame", "", &w)))).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert_eq!(send(&app, get("/v2/spaceanimalsmp/listings")).await.1["items"].as_array().unwrap().len(), 1);
+    assert_eq!(send(&app, get("/v2/renamedseat/listings")).await.1["items"].as_array().unwrap().len(), 1);
 }
 
 /// The network's apps: read from its Identity Provider, listed by the usual rules, and kept for the next start.
@@ -379,7 +383,7 @@ async fn the_networks_apps_are_games_too() {
         serde_json::json!({"apps": [
             {"id": "newgame", "kind": "game", "state": state, "rooms": true, "servers": "none", "serverKeys": [], "name": "New Game"},
             {"id": "servergame", "kind": "game", "state": "test", "rooms": false, "servers": "listed", "serverKeys": [{"publicKey": key}]},
-            {"id": "spaceanimalsmp", "kind": "game", "state": state, "rooms": false, "servers": "anyone", "serverKeys": [], "name": "Another Name"},
+            {"id": "renamedseat", "kind": "game", "state": state, "rooms": false, "servers": "anyone", "serverKeys": [], "name": "Another Name"},
         ]})
         .to_string()
     };
@@ -400,7 +404,7 @@ async fn the_networks_apps_are_games_too() {
     let file = |name: &str| std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_file(file("apps.json"));
     let start = |name: &str| {
-        let state = AppState::new(beholder::games(), false, Arc::new(|| NOW_S * 1000));
+        let state = AppState::new(games(), false, Arc::new(|| NOW_S * 1000));
         follow(Source { identity: identity.clone(), file: file(name), every: Duration::from_millis(20) }, state.clone());
         router(state).layer(MockConnectInfo(SocketAddr::from(([198, 51, 100, 7], 4000))))
     };
@@ -427,18 +431,18 @@ async fn the_networks_apps_are_games_too() {
     assert_eq!(send(&app, get("/v2/newgame/listings")).await.1["items"][0]["name"], "Ann");
     let (_, games) = send(&app, get("/v2/games")).await;
     let items = games["items"].as_array().unwrap();
-    assert_eq!(items.len(), 12, "the one in test isn't shown, and the configured game is there once");
-    assert_eq!((&items[0]["title"], &items[11]["title"]), (&Value::from("MKWRecompMP"), &Value::from("New Game")));
+    assert_eq!(items.len(), 6, "the one in test isn't shown, and the configured game is there once");
+    assert_eq!((&items[0]["title"], &items[5]["title"]), (&Value::from("The First Game"), &Value::from("New Game")));
 
     // A server the app registered is official; another is told why it isn't listed.
     for (key, want) in [(&ours, StatusCode::OK), (&host, StatusCode::FORBIDDEN)] {
-        let body = npln_announce(key, "https://play.example.net", None);
+        let body = seat_announce(key, "https://play.example.net", None);
         let (st, r) = send(&app, post("/v2/servergame/announce", body.clone(), Some(wire::sign(key, "announce", "servergame", "", &body)))).await;
         assert_eq!(st, want, "{r}");
         assert!(st == StatusCode::OK || r["error"]["code"] == "SERVER_NOT_REGISTERED", "{r}");
     }
     assert_eq!(send(&app, get("/v2/servergame/listings")).await.1["items"][0]["official"], true);
-    let body = npln_announce(&ours, "https://play.example.net", None);
+    let body = seat_announce(&ours, "https://play.example.net", None);
     let (st, r) = send(&app, post("/v2/newgame/announce", body.clone(), Some(wire::sign(&ours, "announce", "newgame", "", &body)))).await;
     assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("APP_LISTS_ROOMS")), "a server of a game with rooms");
 
@@ -472,10 +476,10 @@ async fn the_networks_apps_are_games_too() {
     .unwrap();
     let (st, r) = send(&app, post("/v2/newgame/rooms/x/join", join.clone(), Some(wire::sign(&ours, "join", "newgame", "x", &join)))).await;
     assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("APP_PAUSED")));
-    assert_eq!(send(&app, get("/v2/starfoxmp/listings")).await.1["closed"], "APP_PAUSED");
+    assert_eq!(send(&app, get("/v2/seatgame/listings")).await.1["closed"], "APP_PAUSED");
     let (_, games) = send(&app, get("/v2/games")).await;
     let ids: Vec<&str> = games["items"].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap()).collect();
-    assert!(ids.len() == 10 && !ids.contains(&"starfoxmp") && !ids.contains(&"newgame"), "{ids:?}");
+    assert!(ids.len() == 4 && !ids.contains(&"seatgame") && !ids.contains(&"newgame"), "{ids:?}");
 
     // The end of the pause. And an empty list isn't believed until it keeps coming.
     *sent.lock().unwrap() = Some(list("public"));
@@ -488,16 +492,13 @@ async fn the_networks_apps_are_games_too() {
 
 #[test]
 fn games_config() {
-    let games = beholder::games();
+    let games = games();
     let ids: Vec<&str> = games.iter().map(|g| g.id()).collect();
-    assert_eq!(ids, ["mkwmp", "starfoxmp", "spyagentmp", "deluxekartmp", "mtfrecompmp", "diablo3mp", "opensmashmp", "forzamp", "metroidcoop", "overbright", "friendsofduty"]);
+    assert_eq!(ids, ["firstgame", "seatgame", "plaingame", "roomgame", "bigrooms"]);
     assert!(beholder::games_from_toml("[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"\n[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"").is_err());
-    assert!(beholder::games_from_toml("[[game]]\nid = \"x\"\nbuiltin = \"nope\"").is_err());
-    // A builtin's aliases are checked as a defined game's, and may not be another game's id either.
-    assert!(beholder::games_from_toml("[[game]]\nid = \"mkwmp\"\nbuiltin = \"mkwmp\"\naliases = [\"Bad-Id\"]").is_err());
-    assert!(beholder::games_from_toml("[[game]]\nid = \"mkwmp\"\nbuiltin = \"mkwmp\"\naliases = [\"mkwmp\"]").is_err());
-    assert!(beholder::games_from_toml("[[game]]\nid = \"mkwmp\"\nbuiltin = \"mkwmp\"\naliases = [\"b\"]\n[[game]]\nid = \"b\"\ntitle = \"B\"\nkind = \"room\"").is_err());
-    assert_eq!(beholder::games_from_toml("[[game]]\nid = \"mkwmp\"\nbuiltin = \"mkwmp\"").unwrap()[0].aliases().len(), 0);
+    // The first API has one game.
+    let v1 = |id: &str| format!("[[game]]\nid = \"{id}\"\ntitle = \"A\"\nkind = \"server\"\nv1 = \"{id}-announce-v1\"\n");
+    assert!(beholder::games_from_toml(&v1("a")).is_ok() && beholder::games_from_toml(&(v1("a") + &v1("b"))).is_err());
     // An alias may not be another game's id.
     assert!(beholder::games_from_toml("[[game]]\nid = \"a\"\ntitle = \"A\"\nkind = \"room\"\naliases = [\"b\"]\n[[game]]\nid = \"b\"\ntitle = \"B\"\nkind = \"room\"").is_err());
 }
@@ -508,49 +509,49 @@ fn games_config() {
 async fn the_policy_hides_community_names_and_bans_servers() {
     use beholder_core::policy::Policy;
     let t = Arc::new(AtomicU64::new(NOW_S * 1000));
-    let state = AppState::new(beholder::games(), false, Arc::new(move || t.load(Ordering::Relaxed)));
+    let state = AppState::new(games(), false, Arc::new(move || t.load(Ordering::Relaxed)));
     let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([198, 51, 100, 7], 4000))));
     let policy = |extra: &str| Policy::from_toml(&format!("hide_community_names = true\nofficial_addresses = [\"203.0.113.5\"]\n{extra}")).unwrap();
     state.dir().set_policy(policy(""));
 
     let key = SigningKey::from_bytes(&[21; 32]);
-    let body = npln_announce(&key, "http://play.example.net:7000", None);
-    let sig = wire::sign(&key, "announce", "mkwmp", "", &body);
-    let (st, _) = send(&app, post("/v2/mkwmp/announce", body.clone(), Some(sig.clone()))).await;
+    let body = seat_announce(&key, "http://play.example.net:7000", None);
+    let sig = wire::sign(&key, "announce", "firstgame", "", &body);
+    let (st, _) = send(&app, post("/v2/firstgame/announce", body.clone(), Some(sig.clone()))).await;
     assert_eq!(st, StatusCode::OK);
-    let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
-    assert_eq!(v2["items"][0]["name"], "Community server", "it calls itself INFINITY OFFICIAL");
+    let (_, v2) = send(&app, get("/v2/firstgame/listings")).await;
+    assert_eq!(v2["items"][0]["name"], "Community server", "it calls itself EXAMPLE OFFICIAL");
     assert!(v2["items"][0].get("official").is_none(), "a community server carries no official field");
     let (_, v1) = send(&app, get("/beholder/v1/servers")).await;
     assert_eq!(v1["items"][0]["name"], "Community server");
 
     // From the official address, the same server keeps its name.
     state.dir().set_policy(Policy::from_toml("hide_community_names = true\nofficial_addresses = [\"198.51.100.7\"]").unwrap());
-    let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
-    assert_eq!(v2["items"][0]["name"], "INFINITY OFFICIAL");
+    let (_, v2) = send(&app, get("/v2/firstgame/listings")).await;
+    assert_eq!(v2["items"][0]["name"], "EXAMPLE OFFICIAL");
     assert_eq!(v2["items"][0]["official"], true, "the operator's own server says so");
 
     // By its signed key, from any address: the operator authorizes keys, not machines.
     let id = v2["items"][0]["id"].as_str().unwrap().to_string();
     state.dir().set_policy(Policy::from_toml(&format!("hide_community_names = true\nofficial_keys = [\"{id}\"]")).unwrap());
-    let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
-    assert_eq!((v2["items"][0]["name"].as_str(), v2["items"][0]["official"].as_bool()), (Some("INFINITY OFFICIAL"), Some(true)));
+    let (_, v2) = send(&app, get("/v2/firstgame/listings")).await;
+    assert_eq!((v2["items"][0]["name"].as_str(), v2["items"][0]["official"].as_bool()), (Some("EXAMPLE OFFICIAL"), Some(true)));
     state.dir().set_policy(Policy::from_toml("hide_community_names = true\nofficial_keys = [\"someone-else\"]").unwrap());
-    let (_, v2) = send(&app, get("/v2/mkwmp/listings")).await;
+    let (_, v2) = send(&app, get("/v2/firstgame/listings")).await;
     assert_eq!(v2["items"][0]["name"], "Community server", "another key isn't official");
     assert!(v2["items"][0].get("official").is_none());
 
     // Banned by the address it announces from: gone at once, and refused on v2 and v1.
     state.dir().set_policy(policy("[[ban]]\naddress = \"198.51.100.7\""));
-    assert_eq!(send(&app, get("/v2/mkwmp/listings")).await.1["items"].as_array().unwrap().len(), 0);
-    let (st, err) = send(&app, post("/v2/mkwmp/announce", body, Some(sig))).await;
+    assert_eq!(send(&app, get("/v2/firstgame/listings")).await.1["items"].as_array().unwrap().len(), 0);
+    let (st, err) = send(&app, post("/v2/firstgame/announce", body, Some(sig))).await;
     assert_eq!((st, err["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("BANNED")));
-    let v1a = beholder_mkwmp::v1::Announce::signed(
+    let v1a = beholder_core::v1::Announce::signed("firstgame-announce-v1",
         &key,
-        beholder_mkwmp::v1::Announce {
+        beholder_core::v1::Announce {
             kind: "server".into(),
             public_key: String::new(),
-            endpoint: "https://mkw.example.net".into(),
+            endpoint: "https://play.example.net".into(),
             name: "Renamed".into(),
             region: "eu-west".into(),
             version: "2.0.4".into(),

@@ -7,7 +7,6 @@ license.workspace = true
 
 [dependencies]
 beholder-core.workspace = true
-beholder-mkwmp.workspace = true
 toml = "0.8"
 tokio.workspace = true
 ed25519-dalek.workspace = true

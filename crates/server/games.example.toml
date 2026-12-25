@@ -1,0 +1,64 @@
+# Games that need rules of their own: BEHOLDER_GAMES=/path/games.toml. On a network whose developers register their games
+# (BEHOLDER_APPS), a game needs an entry here only when the usual rules don't fit it.
+#
+# A new game is one entry: no code. Fields:
+#   id            URL id, 1-24 of [a-z0-9]              (/v2/<id>/...)
+#   title         display name
+#   kind          "server" (dedicated, listed with its endpoint) or "room" (player-hosted, NAT punch)
+#   aliases       more URL ids for the same game and list, e.g. after a rename (signatures over the id sent)
+#   max_capacity  highest capacity a listing may claim  (default 64)
+#   version       "exact" (joiners must match the host, default) or "any"
+#   v1            for one server game at most, whose released servers and mods speak the first API (docs/API.md, section 6):
+#                 the first line of the text that its servers sign there
+#   [game.meta]   allowed meta keys and their types ("string", "int", "bool"); omit to allow any
+
+[[game]]
+id = "firstgame"
+title = "The First Game"
+aliases = ["renamedfirst"]
+kind = "server"
+max_capacity = 100000      # a seat server's players across its lobbies
+v1 = "firstgame-announce-v1"
+[game.meta]
+queued = "int"             # players waiting for a seat
+
+[[game]]
+id = "seatgame"
+title = "A Game with Seats"
+aliases = ["renamedseat"]  # its new id; released servers still say the old one
+kind = "server"
+max_capacity = 100000
+[game.meta]
+queued = "int"
+
+[[game]]
+id = "plaingame"
+title = "A Game with Servers"
+kind = "server"
+max_capacity = 10000
+
+[[game]]
+id = "roomgame"
+title = "A Game with Rooms"
+kind = "room"
+max_capacity = 4
+version = "exact"          # the mod's version: its packets are size-checked
+[game.meta]
+gameVersion = "string"
+ingame = "bool"            # playing, or at the menu
+
+[[game]]
+id = "bigrooms"
+title = "A Game with Big Rooms"
+kind = "room"
+max_capacity = 64
+version = "exact"          # <version>+<mode>, e.g. 0.1.0+classic: a room is one release and one mode
+[game.meta]
+key = "string"             # the host's key for the game's own encryption
+code = "string"            # the room code a launcher joins with
+r0 = "string"              # r0..r5: the game's own room details in pieces of 48
+r1 = "string"
+r2 = "string"
+r3 = "string"
+r4 = "string"
+r5 = "string"

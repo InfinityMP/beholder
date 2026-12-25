@@ -12,7 +12,7 @@ out="$root/dist/client"
 rm -rf "$out" && mkdir -p "$out/linux-x86_64" "$out/windows-x86_64-gnullvm"
 cargo build --release -p beholder-client --target x86_64-unknown-linux-gnu
 cargo build --release -p beholder-client --target x86_64-pc-windows-gnullvm
-cargo build --release -p beholder-client --target i686-pc-windows-gnullvm  # 32-bit games (GoldeneyeMP)
+cargo build --release -p beholder-client --target i686-pc-windows-gnullvm  # 32-bit games
 cp target/x86_64-unknown-linux-gnu/release/libbeholder_client.a "$out/linux-x86_64/"
 cp target/x86_64-unknown-linux-gnu/release/libbeholder_client.so "$out/linux-x86_64/libbeholder.so"
 cp target/x86_64-pc-windows-gnullvm/release/libbeholder_client.a "$out/windows-x86_64-gnullvm/"

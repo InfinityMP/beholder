@@ -1,5 +1,5 @@
 # The game-agnostic half of Beholder: listings, signatures, limits, room joins and the v2 HTTP
-# API. Each game is a crate implementing `Game`.
+# API. The games come from the operator's games.toml and the network's list of apps.
 [package]
 name = "beholder-core"
 version.workspace = true
