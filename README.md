@@ -70,11 +70,16 @@ their own DLL. Link on Windows (llvm-mingw) with `-lunwind -lws2_32 -lbcrypt -ln
 -ladvapi32`, on Linux with `-lpthread -ldl -lm`. `crates/client/examples/smoke.rs` runs a host and a joiner
 through the real C ABI against any Beholder.
 
-**HTTPS by Windows itself**: as built above, the library brings its own HTTPS (rustls), and with it `ring`, which is under the
+**HTTPS without ring**: as built above, the library brings its own HTTPS (rustls), and with it `ring`, which is under the
 Apache-2.0 alone. For a game that can't take that in, as one under the GPL-2.0-only, Windows' own does the same
 (`cargo build --release -p beholder-client --no-default-features --features system-tls`): TLS 1.2 or later, with the
-certificates that Windows trusts. For Windows only, and tried on Windows 11 so far; the calls stay the same. A build that brings
-`ring` back through another crate's `ureq` doesn't compile.
+certificates that Windows trusts. Tried on Windows 11 so far. On Linux the feature is `graviola-tls`: rustls with
+[graviola](https://github.com/ctz/graviola) in `ring`'s place, and the certificates that the system trusts (or those that
+`SSL_CERT_FILE` and `SSL_CERT_DIR` name). graviola is young, and needs a processor with AVX2, ADX, BMI and AES: Intel's Core have them
+since 2015 and AMD's Ryzen since 2017, many older and cheaper ones don't. There, each request fails and says why. One file of it,
+SHA-3 for x86-64, is under the Apache-2.0 alone; this library doesn't use it, and the linker leaves it out of the `.so`. The `.a` still
+has it: link with `-Wl,--gc-sections`, and look at your finished program before it is stripped (`nm game | grep -i keccak` must find
+nothing). The calls stay the same, and a build that brings `ring` back through another crate's `ureq` doesn't compile.
 
 **Adding a game needs no code**: the developer registers it as an app (see `BEHOLDER_APPS` below), or it gets one `[[game]]` entry in
 [`crates/server/games.toml`](crates/server/games.toml) (id, title, kind, max capacity, version rule,

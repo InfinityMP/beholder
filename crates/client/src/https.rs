@@ -1,16 +1,26 @@
-//! How HTTPS is done: by rustls, inside this library, or by Windows (the features in Cargo.toml).
+//! How HTTPS is done: by rustls with ring, or without ring: by Windows, or on Linux by rustls with graviola (the features in
+//! Cargo.toml).
 
-#[cfg(all(feature = "bundled-tls", feature = "system-tls"))]
-compile_error!("bundled-tls and system-tls are one or the other: build with --no-default-features --features system-tls");
-#[cfg(not(any(feature = "bundled-tls", feature = "system-tls")))]
-compile_error!("say how HTTPS is done: bundled-tls (the default) or system-tls");
+#[cfg(any(
+    all(feature = "bundled-tls", feature = "system-tls"),
+    all(feature = "bundled-tls", feature = "graviola-tls"),
+    all(feature = "system-tls", feature = "graviola-tls")
+))]
+compile_error!("bundled-tls, system-tls and graviola-tls are one or the other: build with --no-default-features --features system-tls (on Linux: graviola-tls)");
+#[cfg(not(any(feature = "bundled-tls", feature = "system-tls", feature = "graviola-tls")))]
+compile_error!("say how HTTPS is done: bundled-tls (the default), system-tls or graviola-tls");
 #[cfg(all(feature = "system-tls", not(windows)))]
-compile_error!("system-tls is Windows' own: elsewhere, use bundled-tls");
+compile_error!("system-tls is Windows' own: on Linux, graviola-tls does without ring");
+#[cfg(all(feature = "graviola-tls", not(target_os = "linux")))]
+compile_error!("graviola-tls is for Linux: on Windows, system-tls does without ring");
+
+#[cfg(all(feature = "graviola-tls", target_os = "linux"))]
+mod linux;
 
 /// Cargo gives a crate every feature that anything in the same build asks for. So a server built beside this library, or a mod
 /// with a ureq of its own, could turn ureq's `tls` on, and ring would be back without a word. This keeps such a build from
 /// compiling: with `tls`, ureq has a `tls_config` of its own, which comes first and doesn't take this.
-#[cfg(all(feature = "system-tls", not(feature = "bundled-tls")))]
+#[cfg(not(feature = "bundled-tls"))]
 mod without_ring {
     pub trait Without: Sized {
         fn tls_config(self, _nothing: ()) -> Self {
@@ -25,17 +35,17 @@ mod without_ring {
 }
 
 /// An agent whose HTTPS is the one this library was built with. Every agent of a game comes from here: made without it, one
-/// can't open an https:// address at all under `system-tls`.
-#[cfg(not(all(feature = "system-tls", not(feature = "bundled-tls"))))]
+/// can't open an https:// address at all without `bundled-tls`.
+#[cfg(feature = "bundled-tls")]
 pub fn agent(with: ureq::AgentBuilder) -> ureq::Agent {
     with.build()
 }
 
 /// An agent whose HTTPS is the one this library was built with. Every agent of a game comes from here: made without it, one
-/// can't open an https:// address at all under `system-tls`.
+/// can't open an https:// address at all without `bundled-tls`.
 ///
 /// TLS 1.2 or later, and Windows decides which certificates are good, as it does for the player's browser.
-#[cfg(all(feature = "system-tls", not(feature = "bundled-tls")))]
+#[cfg(all(feature = "system-tls", not(any(feature = "bundled-tls", feature = "graviola-tls"))))]
 pub fn agent(with: ureq::AgentBuilder) -> ureq::Agent {
     let with = without_ring::checked(with);
     match ureq::native_tls::TlsConnector::new() {
@@ -43,6 +53,15 @@ pub fn agent(with: ureq::AgentBuilder) -> ureq::Agent {
         // Windows is out of memory. Requests then fail, each with its reason.
         Err(_) => with.build(),
     }
+}
+
+/// An agent whose HTTPS is the one this library was built with. Every agent of a game comes from here: made without it, one
+/// can't open an https:// address at all without `bundled-tls`.
+///
+/// TLS 1.2 or later, with the certificates that this computer trusts.
+#[cfg(all(feature = "graviola-tls", target_os = "linux", not(any(feature = "bundled-tls", feature = "system-tls"))))]
+pub fn agent(with: ureq::AgentBuilder) -> ureq::Agent {
+    without_ring::checked(with).tls_connector(std::sync::Arc::new(linux::Tls)).build()
 }
 
 #[cfg(test)]
@@ -88,7 +107,7 @@ mod tests {
     }
 
     /// Needs the internet, so it is run by hand, once with each feature:
-    /// `cargo test -p beholder-client --no-default-features --features system-tls -- --ignored`
+    /// `cargo test -p beholder-client --no-default-features --features system-tls -- --ignored` (on Linux: graviola-tls)
     #[test]
     #[ignore = "asks real websites"]
     fn a_good_certificate_is_taken_and_a_bad_one_is_not() {

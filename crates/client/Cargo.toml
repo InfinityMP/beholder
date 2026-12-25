@@ -14,11 +14,13 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 default = ["bundled-tls"]
-# How HTTPS is done: one of these two. bundled-tls: rustls, inside the library, with its own list of certificate authorities.
+# How HTTPS is done: one of these three. bundled-tls: rustls, inside the library, with its own list of certificate authorities.
 bundled-tls = ["ureq/tls"]
 # system-tls: Windows' own (SChannel), for a game whose licence doesn't go together with that of ring, which rustls needs
 # (Apache-2.0 alone): GPL-2.0-only is one. Build with --no-default-features --features system-tls. Windows only.
 system-tls = ["ureq/native-tls"]
+# graviola-tls: for the same games on Linux: rustls with graviola in ring's place, and the certificates that the system trusts.
+graviola-tls = ["dep:graviola", "dep:rustls", "dep:rustls-graviola", "dep:rustls-native-certs", "dep:openssl-probe"]
 
 [dependencies]
 beholder-proto.workspace = true
@@ -28,6 +30,15 @@ ed25519-dalek.workspace = true
 base64.workspace = true
 getrandom = "0.2"
 ureq = { version = "2", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# These two exactly: which files of graviola end up in the library depends on them (src/https/linux.rs). For a newer one, read its
+# licences again and run tests/without_ring.rs.
+graviola = { version = "=0.4.6", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
+rustls-graviola = { version = "=0.4.6", optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+openssl-probe = { version = "0.2", optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
