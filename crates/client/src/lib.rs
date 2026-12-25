@@ -9,6 +9,7 @@
 #![allow(clippy::missing_safety_doc)] // the C contract is in include/beholder.h
 
 pub mod engine;
+pub mod https;
 pub mod stun;
 
 use std::ffi::{c_char, c_int, CStr};
@@ -183,11 +184,12 @@ fn run_job(agent: &ureq::Agent, base: &str, job: Job) -> Done {
 }
 
 fn worker() {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout(Duration::from_secs(8))
-        .user_agent(concat!("beholder-client/", env!("CARGO_PKG_VERSION")))
-        .build();
+    let agent = https::agent(
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout(Duration::from_secs(8))
+            .user_agent(concat!("beholder-client/", env!("CARGO_PKG_VERSION"))),
+    );
     loop {
         let (jobs, base) = {
             let mut g = lock();

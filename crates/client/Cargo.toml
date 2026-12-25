@@ -12,6 +12,14 @@ license = "MIT"
 # staticlib: linked into a mod; cdylib: shipped next to it as beholder.dll / libbeholder.so.
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+default = ["bundled-tls"]
+# How HTTPS is done: one of these two. bundled-tls: rustls, inside the library, with its own list of certificate authorities.
+bundled-tls = ["ureq/tls"]
+# system-tls: Windows' own (SChannel), for a game whose licence doesn't go together with that of ring, which rustls needs
+# (Apache-2.0 alone): GPL-2.0-only is one. Build with --no-default-features --features system-tls. Windows only.
+system-tls = ["ureq/native-tls"]
+
 [dependencies]
 beholder-proto.workspace = true
 serde.workspace = true
@@ -19,7 +27,7 @@ serde_json.workspace = true
 ed25519-dalek.workspace = true
 base64.workspace = true
 getrandom = "0.2"
-ureq = { version = "2", default-features = false, features = ["tls"] }
+ureq = { version = "2", default-features = false }
 
 [dev-dependencies]
 serde_json.workspace = true
