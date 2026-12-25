@@ -189,7 +189,8 @@ async fn servers(State((s, first)): State<Shared>, ConnectInfo(peer): ConnectInf
                 capacity: e.ann.capacity,
                 seated: e.ann.players,
                 queued: match e.ann.meta.get("queued") {
-                    Some(MetaValue::Int(n)) => u32::try_from(*n).unwrap_or(0),
+                    // what the first API promises, whatever a v2 announce said
+                    Some(MetaValue::Int(n)) => (*n).clamp(0, i64::from(MAX_COUNT)) as u32,
                     _ => 0,
                 },
                 first_seen: rfc3339(e.first_seen / 1000),

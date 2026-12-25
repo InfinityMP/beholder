@@ -112,6 +112,16 @@ async fn the_first_apis_game_takes_its_alias_and_v1_lists_it() {
     let (st, v1) = send(&app, get("/beholder/v1/servers")).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v1["items"][0]["endpoint"], "https://new.example.net");
+    // The first API's clients were promised a count from 0 to 100000, whatever a v2 announce says.
+    for (at, queued, shown) in [(1, 4_000_000_000i64, 100_000), (2, -1, 0), (3, 12, 12)] {
+        let mut v: Value = serde_json::from_slice(&body).unwrap();
+        (v["issuedAt"], v["meta"]["queued"]) = ((NOW_S + at).into(), queued.into());
+        let body = serde_json::to_vec(&v).unwrap();
+        let (st, r) = send(&app, post("/v2/firstgame/announce", body.clone(), Some(wire::sign(&key, "announce", "firstgame", "", &body)))).await;
+        assert_eq!(st, StatusCode::OK, "{r}");
+        let (_, v1) = send(&app, get("/beholder/v1/servers")).await;
+        assert_eq!(v1["items"][0]["queued"], shown);
+    }
     let (_, games) = send(&app, get("/v2/games")).await;
     let items = games["items"].as_array().unwrap();
     assert_eq!(items.len(), 5);
