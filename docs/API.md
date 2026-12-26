@@ -80,7 +80,7 @@ is gone.
 secret, so with that one it is of the key and the `endpoint` together: each has a listing of its own, and the limits count each by itself.
 
 `POST /v2/<game>/withdraw` `{"publicKey","issuedAt","endpoint"?}` → `204` (the host closed the room). A server with an app's secret says
-which one it is by its `endpoint`; without that, nothing goes when there are several, and the listing runs out.
+which one it is by its `endpoint`; without that none of them goes, and the listing runs out.
 
 `GET /v2/<game>/listings` → `{"game","kind","items":[…]}`, most players first (and `"closed"`, see Apps in §1). Each item has
 `id, name, region, version, players, capacity, meta, firstSeen, lastSeen`, plus `publicKey`,
@@ -112,7 +112,7 @@ needs it. Nothing else ever sees them.
 ## 5. Limits
 
 Per minute: 12 announces per key, 60 announces and 60 lists per address, 20 joins per address,
-30 joins per room, 120 polls per key. At most 4 listings of one game per address, 500 per game,
+30 joins per room, 120 polls per key. At most 4 listings of one game per address (the game's own servers don't count), 500 per game,
 2000 in all; an app in test has 32, and all of those together 500. An IPv6 address counts by its /64. Past a limit: `429 RATE_LIMITED` with `Retry-After`, `403 TOO_MANY_LISTINGS` or
 `503 DIRECTORY_FULL`.
 

@@ -135,6 +135,17 @@ pub struct Directory {
     banned_logged: HashSet<String>,
 }
 
+/// The id of what `key` announces: the key's own, or where many servers have it, one for each address. That has the same form.
+fn listed_as(apps: &Apps, game: &str, key: &str, endpoint: Option<&str>) -> String {
+    match endpoint {
+        Some(at) if apps.shared(game, key) => {
+            let of = Sha256::digest(format!("{key}\n{}", at.to_ascii_lowercase()));
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(of)
+        }
+        _ => key.to_string(),
+    }
+}
+
 impl Directory {
     /// Before parsing: the global and per-address budgets.
     pub fn admit(&mut self, op: Op, ip: &str, now: u64) -> Result<(), Refusal> {
@@ -166,7 +177,9 @@ impl Directory {
     pub fn set_apps(&mut self, apps: Apps) {
         self.entries.retain(|(game, _), e| {
             let other = apps.game(game).is_some_and(|g| (g.kind() == Kind::Room) != e.room);
-            let closed = other || apps.refuses(game, &e.key, e.room).is_some();
+            // Announced while nobody knew yet that many servers have this key: it comes back within a minute, under its own id.
+            let misplaced = e.id != listed_as(&apps, game, &e.key, e.ann.endpoint.as_deref());
+            let closed = other || misplaced || apps.refuses(game, &e.key, e.room).is_some();
             if closed {
                 e.notify.notify_one();
             }
@@ -188,16 +201,6 @@ impl Directory {
         (self.policy.shown_name(&a.name, room, key, ip).to_string(), !room && self.policy.official(key, ip))
     }
 
-    /// The id of what `key` announces: the key's own, or where many servers have it, one for each address. That has the same form.
-    fn listed_as(&self, game: &str, key: &str, endpoint: Option<&str>) -> String {
-        match endpoint {
-            Some(at) if self.apps.shared(game, key) => {
-                let of = Sha256::digest(format!("{key}\n{}", at.to_ascii_lowercase()));
-                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(of)
-            }
-            _ => key.to_string(),
-        }
-    }
 
     fn name_again(&mut self) {
         let mut entries = std::mem::take(&mut self.entries);
@@ -213,7 +216,7 @@ impl Directory {
 
     /// A verified announce signed with `key` (its [`crate::wire::listing_id`]); `room` for a room game's listing. Its listing's id.
     pub fn announce(&mut self, game: &str, key: &str, a: &Announce, room: bool, ip: &str, now: u64) -> Result<String, Refusal> {
-        let id = self.listed_as(game, key, a.endpoint.as_deref());
+        let id = listed_as(&self.apps, game, key, a.endpoint.as_deref());
         self.counters.take(&format!("key:{id}"), ANNOUNCE_PER_KEY, now).map_err(Refusal::RateLimited)?;
         self.expire(now);
         let k = (game.to_string(), id.clone());
@@ -235,10 +238,12 @@ impl Directory {
         }
         let (name, official) = self.shown(game, key, a, room, ip);
         let household = household(ip);
-        let from_ip = self.entries.iter().filter(|((g, _), e)| g == game && e.household == household).count();
+        // The app's own servers may all be behind one address, and leave room for others there.
+        let from_ip = self.entries.iter().filter(|((g, _), e)| g == game && e.household == household && !self.apps.official(game, &e.key)).count();
+        let crowded = from_ip >= MAX_KEYS_PER_IP && (room || !self.apps.official(game, key));
         match self.entries.get_mut(&k) {
             Some(e) if a.issued_at < e.ann.issued_at => Err(Refusal::Replayed),
-            Some(e) if e.household != household && from_ip >= MAX_KEYS_PER_IP => Err(Refusal::TooManyKeys),
+            Some(e) if e.household != household && crowded => Err(Refusal::TooManyKeys),
             Some(e) => {
                 e.ann = a.clone();
                 e.name = name;
@@ -250,7 +255,7 @@ impl Directory {
                 Ok(id)
             }
             None => {
-                if from_ip >= MAX_KEYS_PER_IP {
+                if crowded {
                     return Err(Refusal::TooManyKeys);
                 }
                 let in_game = self.entries.keys().filter(|(g, _)| g == game).count();
@@ -289,14 +294,9 @@ impl Directory {
     }
 
     /// A verified withdraw: drop the listing if it's this key's and not newer than the request. Where many servers have the key,
-    /// `endpoint` says which; without it, it is the only one there is, or none.
+    /// `endpoint` says which; without it, it is none of them, for the one that is there may be another.
     pub fn withdraw(&mut self, game: &str, key: &str, endpoint: Option<&str>, issued_at: u64) -> Result<(), Refusal> {
-        let mut its = self.entries.iter().filter(|((g, _), e)| g == game && e.key == key).map(|((_, id), _)| id);
-        let id = match (endpoint, its.next(), its.next()) {
-            (None, Some(only), None) => only.clone(),
-            _ => self.listed_as(game, key, endpoint),
-        };
-        let k = (game.to_string(), id);
+        let k = (game.to_string(), listed_as(&self.apps, game, key, endpoint));
         match self.entries.get(&k) {
             None => Err(Refusal::NotFound),
             Some(e) if issued_at < e.ann.issued_at => Err(Refusal::Replayed),
@@ -539,12 +539,30 @@ mod tests {
         }
         d.announce("g", &key, &at("eu", 200), false, "1.1.1.1", 2).unwrap();
 
-        // One that closes says which it is. Without that word it is nobody, unless there is only one.
+        // One that closes says which it is. Without that word it is nobody, also when there is only one: that may be the other.
         assert_eq!(d.withdraw("g", &key, None, 300), Err(Refusal::NotFound));
         d.withdraw("g", &key, Some("https://eu.example.net"), 300).unwrap();
         assert_eq!(seen(&mut d), [("us".to_string(), true)]);
-        d.withdraw("g", &key, None, 300).unwrap();
+        assert_eq!(d.withdraw("g", &key, None, 300), Err(Refusal::NotFound));
+        d.withdraw("g", &key, Some("https://US.example.net"), 300).unwrap();
         assert!(seen(&mut d).is_empty());
+
+        // As many of them as there are may be behind one address, and somebody else's there too.
+        for n in 0..MAX_KEYS_PER_IP + 2 {
+            d.announce("g", &key, &at(&format!("at{n}"), 350), false, "3.3.3.3", 3).unwrap();
+        }
+        assert_eq!(seen(&mut d).len(), MAX_KEYS_PER_IP + 2);
+        for n in 0..MAX_KEYS_PER_IP + 2 {
+            d.withdraw("g", &key, Some(&format!("https://at{n}.example.net")), 351).unwrap();
+        }
+
+        // Beholder has started, and doesn't know the apps yet: the first server's place isn't kept from the second.
+        d.set_apps(Apps::default());
+        assert_eq!(d.announce("g", &key, &at("eu", 360), false, "1.1.1.1", 4).unwrap(), key);
+        d.set_apps(apps(&ours));
+        assert!(d.is_empty());
+        assert_eq!(d.announce("g", &key, &at("eu", 361), false, "1.1.1.1", 4).unwrap(), eu);
+        d.withdraw("g", &key, Some("https://eu.example.net"), 362).unwrap();
 
         // A ban is of one of them, or of the secret.
         for (banned, left) in [(&us, 1), (&key, 0)] {
