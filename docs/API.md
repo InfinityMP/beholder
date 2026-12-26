@@ -17,8 +17,10 @@ game here too, without an entry in `games.toml`: `/v2/<app id>/...`. With rooms 
 game (≤ 100000); the version must match to join, and `meta` is free within the generic rules. A game that is in `games.toml`
 keeps its rules from there, and once its app is approved, what the app says counts too:
 
-- only servers whose keys the app registered are listed, unless it takes anyone's: `403 SERVER_NOT_REGISTERED`;
-- its registered servers are official (`"official": true`) and keep their names;
+- a server that signs with the app's **secret** is official (`"official": true`) and keeps its name, wherever it runs: nobody enters
+  addresses. `secret_<app id>_<43 characters>` is the seed of an Ed25519 key, in base64url, and never leaves the server. So is one with a
+  key that the network knew before it had apps;
+- other servers are listed when the app takes anybody's, and else not: `403 SERVER_NOT_REGISTERED`;
 - an app with rooms and servers lists its rooms alone: a server's announce gets `403 APP_LISTS_ROOMS`;
 - while it is paused or banned it has no listings, its list has `"closed": "APP_PAUSED"` or `"APP_BANNED"`, and an announce or
   a join gets 403 with that code. `GET /v2/games` leaves it out;
@@ -74,14 +76,16 @@ is gone.
   forwarded port), `restricted` (same mapped port to every peer: punchable), `symmetric` (needs the
   relay) or `unknown`.
 
-→ `200 {"id","ttlSecs":90,"announceEverySecs":30}`. The id is the key in URL-safe base64.
+→ `200 {"id","ttlSecs":90,"announceEverySecs":30}`. The id is the key in URL-safe base64. All of an app's servers have the same
+secret, so with that one it is of the key and the `endpoint` together: each has a listing of its own, and the limits count each by itself.
 
-`POST /v2/<game>/withdraw` `{"publicKey","issuedAt"}` → `204` (the host closed the room).
+`POST /v2/<game>/withdraw` `{"publicKey","issuedAt","endpoint"?}` → `204` (the host closed the room). A server with an app's secret says
+which one it is by its `endpoint`; without that, nothing goes when there are several, and the listing runs out.
 
 `GET /v2/<game>/listings` → `{"game","kind","items":[…]}`, most players first (and `"closed"`, see Apps in §1). Each item has
 `id, name, region, version, players, capacity, meta, firstSeen, lastSeen`, plus `publicKey`,
 `endpoint` and (when announced) `identity` for servers, plus `"official": true` for one of the operator's own
-servers (policy `official_keys`) or of the game's own (its app); absent otherwise), or `nat` for rooms. **Rooms never show their candidates.**
+servers (policy `official_keys`) or of the game's own (its app's secret); absent otherwise), or `nat` for rooms. **Rooms never show their candidates.**
 
 ## 4. Joining a room
 

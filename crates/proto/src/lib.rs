@@ -86,6 +86,9 @@ pub struct Announce {
 pub struct Withdraw {
     pub public_key: String,
     pub issued_at: u64,
+    /// Which one of the servers that have this key, by the endpoint it announces: the secret of an app is on all of its servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
 }
 
 /// `POST /v2/<game>/rooms/<id>/join`. Signed with a key of the joiner's (a fresh one is fine).

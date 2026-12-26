@@ -392,7 +392,7 @@ async fn the_networks_apps_are_games_too() {
         let key = wire::listing_id(&wire::public_key_b64(&ours)).unwrap();
         serde_json::json!({"apps": [
             {"id": "newgame", "kind": "game", "state": state, "rooms": true, "servers": "none", "serverKeys": [], "name": "New Game"},
-            {"id": "servergame", "kind": "game", "state": "test", "rooms": false, "servers": "listed", "serverKeys": [{"publicKey": key}]},
+            {"id": "servergame", "kind": "game", "state": "test", "rooms": false, "servers": "listed", "serverKeys": [{"publicKey": key, "shared": true}]},
             {"id": "renamedseat", "kind": "game", "state": state, "rooms": false, "servers": "anyone", "serverKeys": [], "name": "Another Name"},
         ]})
         .to_string()
@@ -444,14 +444,28 @@ async fn the_networks_apps_are_games_too() {
     assert_eq!(items.len(), 6, "the one in test isn't shown, and the configured game is there once");
     assert_eq!((&items[0]["title"], &items[5]["title"]), (&Value::from("The First Game"), &Value::from("New Game")));
 
-    // A server the app registered is official; another is told why it isn't listed.
+    // A server with the app's secret is official; another is told why it isn't listed.
     for (key, want) in [(&ours, StatusCode::OK), (&host, StatusCode::FORBIDDEN)] {
         let body = seat_announce(key, "https://play.example.net", None);
         let (st, r) = send(&app, post("/v2/servergame/announce", body.clone(), Some(wire::sign(key, "announce", "servergame", "", &body)))).await;
         assert_eq!(st, want, "{r}");
         assert!(st == StatusCode::OK || r["error"]["code"] == "SERVER_NOT_REGISTERED", "{r}");
     }
-    assert_eq!(send(&app, get("/v2/servergame/listings")).await.1["items"][0]["official"], true);
+    // The same secret is on a second one, which stands beside it until it closes.
+    let announce_at = |at: &str| {
+        let body = seat_announce(&ours, at, None);
+        post("/v2/servergame/announce", body.clone(), Some(wire::sign(&ours, "announce", "servergame", "", &body)))
+    };
+    let second = "https://play2.example.net";
+    let (st, r) = send(&app, announce_at(second)).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let listed = async || send(&app, get("/v2/servergame/listings")).await.1["items"].as_array().unwrap().clone();
+    let items = listed().await;
+    assert!(items.len() == 2 && items.iter().all(|i| i["official"] == true) && items.iter().any(|i| i["id"] == r["id"] && i["endpoint"] == second), "{items:?}");
+    let bye = serde_json::to_vec(&serde_json::json!({"publicKey": wire::public_key_b64(&ours), "issuedAt": NOW_S, "endpoint": second})).unwrap();
+    send(&app, post("/v2/servergame/withdraw", bye.clone(), Some(wire::sign(&ours, "withdraw", "servergame", "", &bye)))).await;
+    let items = listed().await;
+    assert!(items.len() == 1 && items[0]["endpoint"] == "https://play.example.net", "{items:?}");
     let body = seat_announce(&ours, "https://play.example.net", None);
     let (st, r) = send(&app, post("/v2/newgame/announce", body.clone(), Some(wire::sign(&ours, "announce", "newgame", "", &body)))).await;
     assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("APP_LISTS_ROOMS")), "a server of a game with rooms");

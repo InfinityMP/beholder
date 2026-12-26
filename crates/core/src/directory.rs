@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use base64::Engine;
+use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
 use crate::apps::{Apps, Closed};
@@ -82,10 +84,12 @@ impl Entry {
 
 pub struct Entry {
     pub id: String,
+    /// The id of the key that signs it: the same as `id`, but for servers with the secret of their game's app.
+    key: String,
     pub ann: Announce,
     /// The name the lists show: the announced one, or [`crate::policy::COMMUNITY_NAME`] under the policy.
     pub name: String,
-    /// A server (not a room) that is the operator's own under the policy, or one its game's app registered.
+    /// A server (not a room) that is the operator's own under the policy, or one with the secret of its game's app.
     pub official: bool,
     pub first_seen: u64,
     pub last_seen: u64,
@@ -146,7 +150,7 @@ impl Directory {
     /// Apply a new policy: banned listings go now, the rest get their names under it.
     pub fn set_policy(&mut self, policy: Policy) {
         self.entries.retain(|_, e| {
-            let banned = policy.banned(&e.id, &e.ip, e.ann.endpoint.as_deref());
+            let banned = [&e.id, &e.key].iter().any(|id| policy.banned(id, &e.ip, e.ann.endpoint.as_deref()));
             if banned {
                 e.notify.notify_one();
             }
@@ -160,9 +164,9 @@ impl Directory {
     /// Apply a new list of apps ([`Apps::beside`] the configured games): listings that an app doesn't have go now, and so do
     /// the servers of one that lists rooms now, or the other way round.
     pub fn set_apps(&mut self, apps: Apps) {
-        self.entries.retain(|(game, id), e| {
+        self.entries.retain(|(game, _), e| {
             let other = apps.game(game).is_some_and(|g| (g.kind() == Kind::Room) != e.room);
-            let closed = other || apps.refuses(game, id, e.room).is_some();
+            let closed = other || apps.refuses(game, &e.key, e.room).is_some();
             if closed {
                 e.notify.notify_one();
             }
@@ -177,17 +181,28 @@ impl Directory {
     }
 
     /// The name a listing is shown under, and whether it is official.
-    fn shown(&self, game: &str, id: &str, a: &Announce, room: bool, ip: &str) -> (String, bool) {
-        if !room && self.apps.official(game, id) {
+    fn shown(&self, game: &str, key: &str, a: &Announce, room: bool, ip: &str) -> (String, bool) {
+        if !room && self.apps.official(game, key) {
             return (a.name.clone(), true);
         }
-        (self.policy.shown_name(&a.name, room, id, ip).to_string(), !room && self.policy.official(id, ip))
+        (self.policy.shown_name(&a.name, room, key, ip).to_string(), !room && self.policy.official(key, ip))
+    }
+
+    /// The id of what `key` announces: the key's own, or where many servers have it, one for each address. That has the same form.
+    fn listed_as(&self, game: &str, key: &str, endpoint: Option<&str>) -> String {
+        match endpoint {
+            Some(at) if self.apps.shared(game, key) => {
+                let of = Sha256::digest(format!("{key}\n{}", at.to_ascii_lowercase()));
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(of)
+            }
+            _ => key.to_string(),
+        }
     }
 
     fn name_again(&mut self) {
         let mut entries = std::mem::take(&mut self.entries);
-        for ((game, id), e) in &mut entries {
-            (e.name, e.official) = self.shown(game, id, &e.ann, e.room, &e.ip);
+        for ((game, _), e) in &mut entries {
+            (e.name, e.official) = self.shown(game, &e.key, &e.ann, e.room, &e.ip);
         }
         self.entries = entries;
     }
@@ -196,29 +211,29 @@ impl Directory {
         &self.policy
     }
 
-    /// A verified announce under listing `id` (from [`crate::wire::listing_id`]); `room` for a
-    /// room game's listing.
-    pub fn announce(&mut self, game: &str, id: &str, a: &Announce, room: bool, ip: &str, now: u64) -> Result<(), Refusal> {
-        self.counters.take(&format!("key:{}", a.public_key), ANNOUNCE_PER_KEY, now).map_err(Refusal::RateLimited)?;
+    /// A verified announce signed with `key` (its [`crate::wire::listing_id`]); `room` for a room game's listing. Its listing's id.
+    pub fn announce(&mut self, game: &str, key: &str, a: &Announce, room: bool, ip: &str, now: u64) -> Result<String, Refusal> {
+        let id = self.listed_as(game, key, a.endpoint.as_deref());
+        self.counters.take(&format!("key:{id}"), ANNOUNCE_PER_KEY, now).map_err(Refusal::RateLimited)?;
         self.expire(now);
-        let k = (game.to_string(), id.to_string());
-        if self.policy.banned(id, ip, a.endpoint.as_deref()) {
+        let k = (game.to_string(), id.clone());
+        if [id.as_str(), key].iter().any(|id| self.policy.banned(id, ip, a.endpoint.as_deref())) {
             if let Some(e) = self.entries.remove(&k) {
                 e.notify.notify_one();
             }
-            if self.banned_logged.insert(id.to_string()) {
+            if self.banned_logged.insert(id.clone()) {
                 // The operator's own ban: its listing id is what the policy file holds.
                 println!("beholder: {game}: refused banned listing {id}");
             }
             return Err(Refusal::Banned);
         }
-        if let Some(why) = self.apps.refuses(game, id, room) {
+        if let Some(why) = self.apps.refuses(game, key, room) {
             if let Some(e) = self.entries.remove(&k) {
                 e.notify.notify_one();
             }
             return Err(Refusal::Closed(why));
         }
-        let (name, official) = self.shown(game, id, a, room, ip);
+        let (name, official) = self.shown(game, key, a, room, ip);
         let household = household(ip);
         let from_ip = self.entries.iter().filter(|((g, _), e)| g == game && e.household == household).count();
         match self.entries.get_mut(&k) {
@@ -232,7 +247,7 @@ impl Directory {
                 e.room = room;
                 e.ip = ip.to_string();
                 e.household = household;
-                Ok(())
+                Ok(id)
             }
             None => {
                 if from_ip >= MAX_KEYS_PER_IP {
@@ -254,7 +269,8 @@ impl Directory {
                     );
                 }
                 let e = Entry {
-                    id: id.to_string(),
+                    id: id.clone(),
+                    key: key.to_string(),
                     ann: a.clone(),
                     name,
                     official,
@@ -267,14 +283,20 @@ impl Directory {
                     notify: Arc::new(Notify::new()),
                 };
                 self.entries.insert(k, e);
-                Ok(())
+                Ok(id)
             }
         }
     }
 
-    /// A verified withdraw: drop the listing if it's this key's and not newer than the request.
-    pub fn withdraw(&mut self, game: &str, id: &str, issued_at: u64) -> Result<(), Refusal> {
-        let k = (game.to_string(), id.to_string());
+    /// A verified withdraw: drop the listing if it's this key's and not newer than the request. Where many servers have the key,
+    /// `endpoint` says which; without it, it is the only one there is, or none.
+    pub fn withdraw(&mut self, game: &str, key: &str, endpoint: Option<&str>, issued_at: u64) -> Result<(), Refusal> {
+        let mut its = self.entries.iter().filter(|((g, _), e)| g == game && e.key == key).map(|((_, id), _)| id);
+        let id = match (endpoint, its.next(), its.next()) {
+            (None, Some(only), None) => only.clone(),
+            _ => self.listed_as(game, key, endpoint),
+        };
+        let k = (game.to_string(), id);
         match self.entries.get(&k) {
             None => Err(Refusal::NotFound),
             Some(e) if issued_at < e.ann.issued_at => Err(Refusal::Replayed),
@@ -413,8 +435,8 @@ mod tests {
         d.announce("g", &i1, &a1b, false, "1.1.1.1", 60_000).unwrap();
         assert_eq!(d.list("g", TTL_MS + 1).len(), 1);
         assert_eq!(d.announce("g", &i1, &a1, false, "1.1.1.1", 60_001), Err(Refusal::Replayed));
-        assert_eq!(d.withdraw("g", &i1, 129), Err(Refusal::Replayed));
-        d.withdraw("g", &i1, 131).unwrap();
+        assert_eq!(d.withdraw("g", &i1, None, 129), Err(Refusal::Replayed));
+        d.withdraw("g", &i1, None, 131).unwrap();
         assert!(d.list("g", 60_002).is_empty());
     }
 
@@ -488,6 +510,58 @@ mod tests {
         // It lists rooms from now on: its server isn't one.
         d.set_apps(Apps::from_json(r#"{"apps":[{"id":"g","state":"public","rooms":true,"servers":"listed"}]}"#).unwrap());
         assert!(seen(&mut d).is_empty());
+    }
+
+    /// All of a developer's servers have the app's secret: each has a listing of its own, and all are official.
+    #[test]
+    fn servers_with_the_same_secret_stand_beside_each_other() {
+        let mut d = Directory::default();
+        let (key, one) = ann(1, 100, 5);
+        let at = |host: &str, issued_at: u64| Announce { endpoint: Some(format!("https://{host}.example.net")), name: host.into(), issued_at, ..one.clone() };
+        let apps = |keys: &str| Apps::from_json(&format!(r#"{{"apps":[{{"id":"g","state":"public","servers":"listed","serverKeys":[{keys}]}}]}}"#)).unwrap();
+        let ours = format!(r#"{{"publicKey":"{key}","shared":true}}"#);
+        d.set_policy(Policy::from_toml("hide_community_names = true").unwrap());
+        d.set_apps(apps(&ours));
+        let eu = d.announce("g", &key, &at("eu", 100), false, "1.1.1.1", 0).unwrap();
+        let us = d.announce("g", &key, &at("us", 100), false, "2.2.2.2", 0).unwrap();
+        assert!(eu != us && eu != key && eu.len() == key.len(), "{eu} {us}");
+        assert_eq!(d.announce("g", &key, &at("EU", 130), false, "1.1.1.1", 1).unwrap(), eu, "the same server again");
+        assert_eq!(d.announce("g", &key, &at("us", 90), false, "2.2.2.2", 1), Err(Refusal::Replayed));
+        let seen = |d: &mut Directory| {
+            let mut v: Vec<_> = d.list("g", 2).iter().map(|e| (e.name.to_lowercase(), e.official)).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(seen(&mut d), [("eu".to_string(), true), ("us".to_string(), true)]);
+        // Each may announce as often as one with a key of its own.
+        for n in 0..ANNOUNCE_PER_KEY.max - 2 {
+            d.announce("g", &key, &at("us", 101 + u64::from(n)), false, "2.2.2.2", 2).unwrap();
+        }
+        d.announce("g", &key, &at("eu", 200), false, "1.1.1.1", 2).unwrap();
+
+        // One that closes says which it is. Without that word it is nobody, unless there is only one.
+        assert_eq!(d.withdraw("g", &key, None, 300), Err(Refusal::NotFound));
+        d.withdraw("g", &key, Some("https://eu.example.net"), 300).unwrap();
+        assert_eq!(seen(&mut d), [("us".to_string(), true)]);
+        d.withdraw("g", &key, None, 300).unwrap();
+        assert!(seen(&mut d).is_empty());
+
+        // A ban is of one of them, or of the secret.
+        for (banned, left) in [(&us, 1), (&key, 0)] {
+            d.set_policy(Policy::default());
+            for (host, ip) in [("eu", "1.1.1.1"), ("us", "2.2.2.2")] {
+                d.announce("g", &key, &at(host, 400), false, ip, MINUTE).unwrap();
+            }
+            d.set_policy(Policy::from_toml(&format!("[[ban]]\nkey = \"{banned}\"")).unwrap());
+            assert_eq!(d.list("g", MINUTE + 1).len(), left);
+            assert_eq!(d.announce("g", &key, &at("us", 401), false, "2.2.2.2", MINUTE + 1), Err(Refusal::Banned));
+        }
+        // It was ended, and there is another: servers that have the old one are nobody's.
+        d.set_policy(Policy::default());
+        d.announce("g", &key, &at("eu", 402), false, "1.1.1.1", MINUTE + 2).unwrap();
+        d.set_apps(apps(r#"{"publicKey":"another","shared":true}"#));
+        assert!(d.is_empty());
+        assert_eq!(d.announce("g", &key, &at("eu", 403), false, "1.1.1.1", MINUTE + 3), Err(Refusal::Closed(Closed::NotRegistered)));
     }
 
     #[test]

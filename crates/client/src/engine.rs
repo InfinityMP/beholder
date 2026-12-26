@@ -535,7 +535,7 @@ impl Engine {
         self.unix = unix;
         let mut jobs = Vec::new();
         if let Some((game, issued)) = self.withdraw.take() {
-            let body = serde_json::to_vec(&proto::Withdraw { public_key: self.pk.clone(), issued_at: unix.max(issued) }).unwrap();
+            let body = serde_json::to_vec(&proto::Withdraw { public_key: self.pk.clone(), issued_at: unix.max(issued), endpoint: None }).unwrap();
             let sig = proto::sign(&self.key, "withdraw", &game, "", &body);
             jobs.push(Job::Withdraw { game, body, sig });
         }

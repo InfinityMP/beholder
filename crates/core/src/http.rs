@@ -216,11 +216,11 @@ async fn announce(State(s): State<AppState>, Path(game): Path<String>, ConnectIn
     if let Err(r) = wire::verify(&a.public_key, &sig, "announce", &game, "", &bytes) {
         return rejected(r);
     }
-    let id = wire::listing_id(&a.public_key).expect("checked key");
+    let key = wire::listing_id(&a.public_key).expect("checked key");
     let room = g.kind() == Kind::Room;
     let ttl = if room { ROOM_TTL_MS } else { TTL_MS };
-    match s.dir().announce(g.id(), &id, &a, room, &ip, now) {
-        Ok(()) => (
+    match s.dir().announce(g.id(), &key, &a, room, &ip, now) {
+        Ok(id) => (
             [(header::CACHE_CONTROL, "no-store")],
             Json(json!({"id": id, "ttlSecs": ttl / 1000, "announceEverySecs": ANNOUNCE_EVERY_SECS})),
         )
@@ -241,7 +241,7 @@ async fn withdraw(State(s): State<AppState>, Path(game): Path<String>, ConnectIn
         Err(r) => return r,
     };
     let Ok(w) = serde_json::from_slice::<Withdraw>(&bytes) else { return invalid("body") };
-    let Some(id) = wire::listing_id(&w.public_key) else { return invalid("publicKey") };
+    let Some(key) = wire::listing_id(&w.public_key) else { return invalid("publicKey") };
     if let Err(r) = wire::fresh(w.issued_at, now / 1000) {
         return rejected(r);
     }
@@ -249,7 +249,7 @@ async fn withdraw(State(s): State<AppState>, Path(game): Path<String>, ConnectIn
     if let Err(r) = wire::verify(&w.public_key, &sig, "withdraw", &game, "", &bytes) {
         return rejected(r);
     }
-    match s.dir().withdraw(g.id(), &id, w.issued_at) {
+    match s.dir().withdraw(g.id(), &key, w.endpoint.as_deref(), w.issued_at) {
         Ok(()) | Err(Refusal::NotFound) => StatusCode::NO_CONTENT.into_response(),
         Err(r) => refused(r),
     }
@@ -276,7 +276,7 @@ pub fn listing_json(kind: Kind, e: &Entry) -> Value {
             if let Some(identity) = &a.identity {
                 v["identity"] = json!(identity);
             }
-            // The operator's own server (policy `official_addresses`); absent for every other one.
+            // The operator's own (the policy), or one with the secret of the game's app; absent for every other one.
             if e.official {
                 v["official"] = json!(true);
             }

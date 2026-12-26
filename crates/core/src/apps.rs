@@ -5,10 +5,11 @@
 //! - A game in games.toml keeps the rules it has there. What its app says counts too, once the app was approved, and whether
 //!   the app has the game's id or an alias.
 //! - A paused or banned app has no listings, and gets none.
-//! - Who may run its servers is the app's: only those whose keys it registered, anyone, or nobody. The registered ones are
-//!   the game's own, so they are official and keep their names.
+//! - Who may run its servers is the app's: its developer alone, anyone, or nobody. Those that sign with the app's secret (or with a
+//!   key that the network knew before) are the game's own, so they are official and keep their names. Any number of servers
+//!   have the same secret, so each of those is known by its address too ([`Apps::shared`]).
 //! - An app still in test works, with room for few listings, and `GET /v2/games` doesn't show it.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -41,8 +42,11 @@ struct SentApp {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SentKey {
-    /// URL-safe base64 without padding: also the server's listing id.
+    /// URL-safe base64 without padding: also the listing id of the one server that has it.
     public_key: String,
+    /// The app's secret: more than one server may have it.
+    #[serde(default)]
+    shared: bool,
 }
 
 #[derive(Deserialize)]
@@ -60,8 +64,8 @@ enum State {
 struct App {
     state: State,
     anyones_servers: bool,
-    /// The listing ids of its own servers.
-    servers: HashSet<String>,
+    /// The ids of the keys that its own servers sign with, and whether more than one server may have it.
+    keys: HashMap<String, bool>,
     /// None: it lists nothing, or games.toml has the game.
     game: Option<Arc<dyn Game>>,
     /// An operator said yes to it, so its name may be shown.
@@ -83,7 +87,7 @@ impl App {
 pub enum Closed {
     Paused,
     Banned,
-    /// The app takes only the servers it registered, and this isn't one.
+    /// The app takes only its developer's servers, and this one doesn't have its secret.
     NotRegistered,
 }
 
@@ -93,7 +97,7 @@ impl Closed {
         match self {
             Closed::Paused => ("APP_PAUSED", "this game is paused on the network"),
             Closed::Banned => ("APP_BANNED", "this game may not use the network any more"),
-            Closed::NotRegistered => ("SERVER_NOT_REGISTERED", "the game's developer hasn't registered this server"),
+            Closed::NotRegistered => ("SERVER_NOT_REGISTERED", "only servers with the secret of this game's app are listed"),
         }
     }
 }
@@ -135,8 +139,8 @@ impl Apps {
         let approved = a.name.is_some();
         let title = a.name.unwrap_or_else(|| a.id.clone());
         let game = kind.map(|kind| Arc::new(AppGame { id: a.id.clone(), title, kind }) as Arc<dyn Game>);
-        let servers = a.server_keys.into_iter().map(|k| k.public_key).collect();
-        self.by_id.insert(a.id, App { state, anyones_servers: a.servers == "anyone", servers, game, approved });
+        let keys = a.server_keys.into_iter().map(|k| (k.public_key, k.shared)).collect();
+        self.by_id.insert(a.id, App { state, anyones_servers: a.servers == "anyone", keys, game, approved });
     }
 
     /// Beside the games of games.toml: their apps go under the game's own id and leave it its rules. One that wasn't approved
@@ -158,7 +162,7 @@ impl Apps {
         if next.by_id.is_empty() && !self.by_id.is_empty() {
             return Some("it is empty".into());
         }
-        let lists = |a: &App, b: &App| b.state == State::Open && (b.anyones_servers || a.servers.is_empty() || !a.servers.is_disjoint(&b.servers));
+        let lists = |a: &App, b: &App| b.state == State::Open && (b.anyones_servers || a.keys.is_empty() || a.keys.keys().any(|k| b.keys.contains_key(k)));
         let open: Vec<_> = self.by_id.iter().filter(|(_, a)| a.approved && a.state == State::Open).collect();
         let lost = open.iter().filter(|(id, a)| !next.by_id.get(*id).is_some_and(|b| lists(a, b))).count();
         (lost > 3 && lost * 2 > open.len()).then(|| format!("{lost} of {} games would lose their listings", open.len()))
@@ -186,16 +190,21 @@ impl Apps {
         self.by_id.get(game)?.closed()
     }
 
-    /// Why this game's listing `id` may not be here. A game without an app is games.toml's own business.
-    pub fn refuses(&self, game: &str, id: &str, room: bool) -> Option<Closed> {
+    /// Why what `key` signs may not be listed for this game. A game without an app is games.toml's own business.
+    pub fn refuses(&self, game: &str, key: &str, room: bool) -> Option<Closed> {
         let app = self.by_id.get(game)?;
-        let its_own = room || app.anyones_servers || app.servers.contains(id);
+        let its_own = room || app.anyones_servers || app.keys.contains_key(key);
         app.closed().or((!its_own).then_some(Closed::NotRegistered))
     }
 
-    /// One of the game's own servers.
-    pub fn official(&self, game: &str, id: &str) -> bool {
-        self.by_id.get(game).is_some_and(|a| a.servers.contains(id))
+    /// One of the game's own servers signs with it.
+    pub fn official(&self, game: &str, key: &str) -> bool {
+        self.by_id.get(game).is_some_and(|a| a.keys.contains_key(key))
+    }
+
+    /// The app's secret: it may be on many servers, and says of none which it is.
+    pub fn shared(&self, game: &str, key: &str) -> bool {
+        self.by_id.get(game).and_then(|a| a.keys.get(key)).is_some_and(|shared| *shared)
     }
 
     /// One line for the log.

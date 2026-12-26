@@ -163,9 +163,9 @@ async fn announce(State((s, first)): State<Shared>, ConnectInfo(peer): ConnectIn
     if let Err(r) = a.check(first.domain, now / 1000) {
         return rejected(r);
     }
-    let id = wire::listing_id(&a.public_key).expect("checked key");
-    match s.dir().announce(first.game, &id, &a.to_v2(), false, &ip, now) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    let key = wire::listing_id(&a.public_key).expect("checked key");
+    match s.dir().announce(first.game, &key, &a.to_v2(), false, &ip, now) {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(r) => refused(r),
     }
 }
