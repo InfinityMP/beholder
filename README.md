@@ -94,7 +94,9 @@ is in `crates/core/src/policy.rs`.
 Provider, whose list of apps Beholder reads every minute (docs/API.md §1). It needs `BEHOLDER_APPS_FILE` too, as in
 `/var/lib/beholder/apps.json`: the last good list, for a start while the Identity Provider is away.
 
-`cargo test` runs the unit tests and the end-to-end API tests (`crates/server/tests/api.rs`).
+`cargo test` runs the unit tests and the end-to-end API tests (`crates/server/tests/api.rs`). On x86-64 Linux it links with
+[Zig](https://ziglang.org/download/) (0.15.2 works), which must be on the `PATH`: `.cargo/config.toml` says so, for the client's
+library. To build and test with the system's own compiler instead, set `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc`.
 
 ## License
 
