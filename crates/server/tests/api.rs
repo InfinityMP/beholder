@@ -391,9 +391,9 @@ async fn the_networks_apps_are_games_too() {
     let list = |state: &str| {
         let key = wire::listing_id(&wire::public_key_b64(&ours)).unwrap();
         serde_json::json!({"apps": [
-            {"id": "newgame", "kind": "game", "state": state, "rooms": true, "servers": "none", "serverKeys": [], "name": "New Game"},
+            {"id": "newgame", "kind": "game", "state": state, "rooms": true, "servers": "none", "serverKeys": [], "name": "New Game", "records": "https://records.example.net"},
             {"id": "servergame", "kind": "game", "state": "test", "rooms": false, "servers": "listed", "serverKeys": [{"publicKey": key, "shared": true}]},
-            {"id": "renamedseat", "kind": "game", "state": state, "rooms": false, "servers": "anyone", "serverKeys": [], "name": "Another Name"},
+            {"id": "renamedseat", "kind": "game", "state": state, "rooms": false, "servers": "anyone", "serverKeys": [], "name": "Another Name", "records": "javascript:alert(1)"},
         ]})
         .to_string()
     };
@@ -439,6 +439,11 @@ async fn the_networks_apps_are_games_too() {
     let (st, r) = send(&app, announce()).await;
     assert_eq!(st, StatusCode::OK, "{r}");
     assert_eq!(send(&app, get("/v2/newgame/listings")).await.1["items"][0]["name"], "Ann");
+    let records = async |at: &'static str| send(&app, get(at)).await.1.get("records").cloned();
+    assert_eq!(records("/v2/newgame/listings").await, Some("https://records.example.net".into()));
+    for none in ["/v2/servergame/listings", "/v2/renamedseat/listings", "/v2/firstgame/listings"] {
+        assert_eq!(records(none).await, None, "{none}");
+    }
     let (_, games) = send(&app, get("/v2/games")).await;
     let items = games["items"].as_array().unwrap();
     assert_eq!(items.len(), 6, "the one in test isn't shown, and the configured game is there once");

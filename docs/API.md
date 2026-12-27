@@ -82,7 +82,8 @@ secret, so with that one it is of the key and the `endpoint` together: each has 
 `POST /v2/<game>/withdraw` `{"publicKey","issuedAt","endpoint"?}` → `204` (the host closed the room). A server with an app's secret says
 which one it is by its `endpoint`; without that none of them goes, and the listing runs out.
 
-`GET /v2/<game>/listings` → `{"game","kind","items":[…]}`, most players first (and `"closed"`, see Apps in §1). Each item has
+`GET /v2/<game>/listings` → `{"game","kind","items":[…]}`, most players first (and `"closed"`, see Apps in §1; and
+`"records": "https://…"`, the server that keeps the game's scores, when its public app has one). Each item has
 `id, name, region, version, players, capacity, meta, firstSeen, lastSeen`, plus `publicKey`,
 `endpoint` and (when announced) `identity` for servers, plus `"official": true` for one of the operator's own
 servers (policy `official_keys`) or of the game's own (its app's secret); absent otherwise), or `nat` for rooms. **Rooms never show their candidates.**

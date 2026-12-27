@@ -37,6 +37,8 @@ struct SentApp {
     /// Told once the app was approved.
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    records: String,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +72,8 @@ struct App {
     game: Option<Arc<dyn Game>>,
     /// An operator said yes to it, so its name may be shown.
     approved: bool,
+    /// Where its scores are kept, if a server does that for it.
+    records: String,
 }
 
 impl App {
@@ -140,7 +144,7 @@ impl Apps {
         let title = a.name.unwrap_or_else(|| a.id.clone());
         let game = kind.map(|kind| Arc::new(AppGame { id: a.id.clone(), title, kind }) as Arc<dyn Game>);
         let keys = a.server_keys.into_iter().map(|k| (k.public_key, k.shared)).collect();
-        self.by_id.insert(a.id, App { state, anyones_servers: a.servers == "anyone", keys, game, approved });
+        self.by_id.insert(a.id, App { state, anyones_servers: a.servers == "anyone", keys, game, approved, records: a.records });
     }
 
     /// Beside the games of games.toml: their apps go under the game's own id and leave it its rules. One that wasn't approved
@@ -205,6 +209,12 @@ impl Apps {
     /// The app's secret: it may be on many servers, and says of none which it is.
     pub fn shared(&self, game: &str, key: &str) -> bool {
         self.by_id.get(game).and_then(|a| a.keys.get(key)).is_some_and(|shared| *shared)
+    }
+
+    /// The address of the server that keeps this game's scores.
+    pub fn records(&self, game: &str) -> Option<&str> {
+        let good = |r: &&str| r.len() <= 200 && (r.starts_with("https://") || r.starts_with("http://"));
+        self.by_id.get(game).map(|a| a.records.as_str()).filter(good)
     }
 
     /// One line for the log.

@@ -300,6 +300,9 @@ async fn listings(State(s): State<AppState>, Path(game): Path<String>, ConnectIn
         if let Some(why) = d.apps().closed(g.id()) {
             answer["closed"] = json!(why.says().0);
         }
+        if let Some(at) = d.apps().records(g.id()) {
+            answer["records"] = json!(at);
+        }
     }
     ([(header::CACHE_CONTROL, "public, max-age=10"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(answer)).into_response()
 }
