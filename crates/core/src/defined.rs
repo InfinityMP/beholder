@@ -73,11 +73,16 @@ pub fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= 24 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
-/// A games.toml entry's `aliases`, checked (at most 4, each a valid id other than the game's own) and leaked once
+/// Another name for a game. Unlike an id it may have single hyphens inside: `star-blazer`.
+fn alias_ok(alias: &str) -> bool {
+    alias.len() <= 24 && alias.split('-').all(id_ok)
+}
+
+/// A games.toml entry's `aliases`, checked (at most 4, each valid and other than the game's own id) and leaked once
 /// at start, like the other strings the trait hands out.
 fn aliases_of(id: &str, aliases: &[String]) -> Result<Vec<&'static str>, String> {
-    if aliases.len() > 4 || aliases.iter().any(|a| !id_ok(a) || a == id) {
-        return Err(format!("game `{id}`: at most 4 aliases, each 1-24 of [a-z0-9] and not its own id"));
+    if aliases.len() > 4 || aliases.iter().any(|a| !alias_ok(a) || a == id) {
+        return Err(format!("game `{id}`: at most 4 aliases, each 1-24 of [a-z0-9], with single hyphens inside if you like, and not its own id"));
     }
     Ok(aliases.iter().map(|a| &*Box::leak(a.clone().into_boxed_str())).collect())
 }
@@ -198,6 +203,19 @@ mod tests {
         let bad = Meta::from([("ingame".into(), MetaValue::Str("yes".into()))]);
         assert_eq!(g.check_meta(&bad), Err("meta"));
         assert!(!g.compatible("0.2.0", "0.2.1"));
+    }
+
+    #[test]
+    fn an_alias_may_have_hyphens_and_an_id_may_not() {
+        let with = |id: &str, alias: &str| {
+            let f: GamesFile = toml::from_str(&format!("[[game]]\nid = \"{id}\"\ntitle = \"x\"\nkind = \"server\"\naliases = [\"{alias}\"]")).unwrap();
+            Defined::new(&f.game[0]).map(|g| g.aliases().to_vec())
+        };
+        assert_eq!(with("blazer", "star-blazer-2"), Ok(vec!["star-blazer-2"]));
+        for no in ["-blazer", "blazer-", "star--blazer", "-", "", "star_blazer", "a-very-long-name-of-a-game"] {
+            assert!(with("blazer", no).is_err(), "{no}");
+        }
+        assert!(with("star-blazer", "blazer").is_err());
     }
 
     #[test]
