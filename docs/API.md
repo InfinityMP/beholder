@@ -114,7 +114,7 @@ needs it. Nothing else ever sees them.
 
 Per minute: 12 announces per key, 60 announces and 60 lists per address, 20 joins per address,
 30 joins per room, 120 polls per key. At most 4 listings of one game per address (the game's own servers don't count), 500 per game,
-2000 in all; an app in test has 32, and all of those together 500. An IPv6 address counts by its /64. Past a limit: `429 RATE_LIMITED` with `Retry-After`, `403 TOO_MANY_LISTINGS` or
+2000 in all (official servers have as many places again, so that a full list turns none of them away); an app in test has 32, and all of those together 500. An IPv6 address counts by its /64. Past a limit: `429 RATE_LIMITED` with `Retry-After`, `403 TOO_MANY_LISTINGS` or
 `503 DIRECTORY_FULL`.
 
 ## 5a. Operator policy

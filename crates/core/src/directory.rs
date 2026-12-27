@@ -258,10 +258,13 @@ impl Directory {
                 if crowded {
                     return Err(Refusal::TooManyKeys);
                 }
-                let in_game = self.entries.keys().filter(|(g, _)| g == game).count();
+                // Whoever fills a list turns no official server away: those have as many places again, for themselves.
+                let mine = |e: &Entry| e.official || !official;
+                let in_game = self.entries.iter().filter(|((g, _), e)| g == game && mine(e)).count();
+                let in_all = self.entries.values().filter(|e| mine(e)).count();
                 let test = self.apps.in_test(game);
                 let tests = || self.entries.keys().filter(|(g, _)| self.apps.in_test(g)).count();
-                if in_game >= MAX_PER_GAME || self.entries.len() >= MAX_TOTAL || test && (in_game >= MAX_PER_TEST || tests() >= MAX_TESTS) {
+                if in_game >= MAX_PER_GAME || in_all >= MAX_TOTAL || test && (in_game >= MAX_PER_TEST || tests() >= MAX_TESTS) {
                     return Err(Refusal::Full);
                 }
                 if !room {
@@ -510,6 +513,27 @@ mod tests {
         // It lists rooms from now on: its server isn't one.
         d.set_apps(Apps::from_json(r#"{"apps":[{"id":"g","state":"public","rooms":true,"servers":"listed"}]}"#).unwrap());
         assert!(seen(&mut d).is_empty());
+    }
+
+    #[test]
+    fn a_full_list_turns_no_official_server_away() {
+        let mut d = Directory::default();
+        d.set_policy(Policy::from_toml("official_addresses = [\"203.0.113.5\"]").unwrap());
+        let (_, a) = ann(1, 100, 5);
+        let mut from = 0;
+        let mut list = |d: &mut Directory, game: &str, ip: Option<&str>| {
+            from += 1;
+            let ip = ip.map_or(format!("2001:db8:{:x}:{:x}::1", from >> 16, from & 0xffff), str::to_string);
+            d.announce(game, &format!("key{from}"), &a, false, &ip, 0)
+        };
+        for n in 0..MAX_TOTAL {
+            list(&mut d, &format!("g{}", n / MAX_PER_GAME), None).unwrap();
+        }
+        for game in ["g0", "other"] {
+            assert_eq!(list(&mut d, game, None), Err(Refusal::Full));
+            list(&mut d, game, Some("203.0.113.5")).unwrap();
+        }
+        assert_eq!(d.list("g0", 1).iter().filter(|e| e.official).count(), 1);
     }
 
     /// All of a developer's servers have the app's secret: each has a listing of its own, and all are official.
