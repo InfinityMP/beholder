@@ -287,20 +287,25 @@ pub fn listing_json(kind: Kind, e: &Entry) -> Value {
 }
 
 async fn listings(State(s): State<AppState>, Path(game): Path<String>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
-    let Some(g) = s.game(&game) else { return unknown_game() };
+    let g = s.game(&game);
+    // One that keeps scores and lists nothing is told where they are, all the same.
+    let (id, kind) = g.as_ref().map_or((game.as_str(), Kind::Server), |g| (g.id(), g.kind()));
     let ip = s.ip(peer, &h);
     let now = s.now();
-    let mut answer = json!({"game": game, "kind": g.kind().as_str()});
+    let mut answer = json!({"game": game, "kind": kind.as_str()});
     {
         let mut d = s.dir();
+        if g.is_none() && d.apps().records(id).is_none_or(str::is_empty) {
+            return unknown_game();
+        }
         if let Err(r) = d.admit(Op::List, &ip, now) {
             return refused(r);
         }
-        answer["items"] = d.list(g.id(), now).into_iter().map(|e| listing_json(g.kind(), e)).collect();
-        if let Some(why) = d.apps().closed(g.id()) {
+        answer["items"] = d.list(id, now).into_iter().map(|e| listing_json(kind, e)).collect();
+        if let Some(why) = d.apps().closed(id) {
             answer["closed"] = json!(why.says().0);
         }
-        if let Some(at) = d.apps().records(g.id()) {
+        if let Some(at) = d.apps().records(id) {
             answer["records"] = json!(at);
         }
     }

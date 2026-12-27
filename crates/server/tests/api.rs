@@ -394,6 +394,8 @@ async fn the_networks_apps_are_games_too() {
             {"id": "newgame", "kind": "game", "state": state, "rooms": true, "servers": "none", "serverKeys": [], "name": "New Game", "records": "https://records.example.net"},
             {"id": "servergame", "kind": "game", "state": "test", "rooms": false, "servers": "listed", "serverKeys": [{"publicKey": key, "shared": true}]},
             {"id": "renamedseat", "kind": "game", "state": state, "rooms": false, "servers": "anyone", "serverKeys": [], "name": "Another Name", "records": "javascript:alert(1)"},
+            {"id": "scoresalone", "kind": "game", "state": state, "rooms": false, "servers": "none", "serverKeys": [], "name": "Scores", "records": "https://scores.example.net"},
+            {"id": "nothing", "kind": "game", "state": state, "rooms": false, "servers": "none", "serverKeys": [], "name": "Nothing"},
         ]})
         .to_string()
     };
@@ -442,8 +444,13 @@ async fn the_networks_apps_are_games_too() {
     let records = async |at: &'static str| send(&app, get(at)).await.1.get("records").cloned();
     assert_eq!(records("/v2/newgame/listings").await, Some("https://records.example.net".into()));
     for none in ["/v2/servergame/listings", "/v2/renamedseat/listings", "/v2/firstgame/listings"] {
-        assert_eq!(records(none).await, None, "{none}");
+        assert_eq!(records(none).await, Some("".into()), "{none}");
     }
+    let (st, r) = send(&app, get("/v2/scoresalone/listings")).await;
+    assert_eq!((st, r), (StatusCode::OK, serde_json::json!({"game": "scoresalone", "kind": "server", "items": [], "records": "https://scores.example.net"})));
+    assert_eq!(send(&app, get("/v2/nothing/listings")).await.0, StatusCode::NOT_FOUND);
+    let alone = router(AppState::new(games(), false, Arc::new(|| NOW_S * 1000))).layer(MockConnectInfo(SocketAddr::from(([198, 51, 100, 7], 4000))));
+    assert_eq!(send(&alone, get("/v2/firstgame/listings")).await.1.get("records"), None, "it knows of no app");
     let (_, games) = send(&app, get("/v2/games")).await;
     let items = games["items"].as_array().unwrap();
     assert_eq!(items.len(), 6, "the one in test isn't shown, and the configured game is there once");

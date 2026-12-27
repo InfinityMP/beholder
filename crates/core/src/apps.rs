@@ -211,10 +211,10 @@ impl Apps {
         self.by_id.get(game).and_then(|a| a.keys.get(key)).is_some_and(|shared| *shared)
     }
 
-    /// The address of the server that keeps this game's scores.
+    /// The address of the server that keeps this game's scores, empty when it has none. `None`: no app is known yet.
     pub fn records(&self, game: &str) -> Option<&str> {
         let good = |r: &&str| r.len() <= 200 && (r.starts_with("https://") || r.starts_with("http://"));
-        self.by_id.get(game).map(|a| a.records.as_str()).filter(good)
+        (!self.by_id.is_empty()).then(|| self.by_id.get(game).map(|a| a.records.as_str()).filter(good).unwrap_or_default())
     }
 
     /// One line for the log.

@@ -83,7 +83,8 @@ secret, so with that one it is of the key and the `endpoint` together: each has 
 which one it is by its `endpoint`; without that none of them goes, and the listing runs out.
 
 `GET /v2/<game>/listings` → `{"game","kind","items":[…]}`, most players first (and `"closed"`, see Apps in §1; and
-`"records": "https://…"`, the server that keeps the game's scores, when its public app has one). Each item has
+`"records": "https://…"`, the server that keeps the game's scores, on the page of its public app; empty when it has none, and absent as
+long as Beholder knows of no app. A game that has one and lists nothing answers too, with no items). Each item has
 `id, name, region, version, players, capacity, meta, firstSeen, lastSeen`, plus `publicKey`,
 `endpoint` and (when announced) `identity` for servers, plus `"official": true` for one of the operator's own
 servers (policy `official_keys`) or of the game's own (its app's secret); absent otherwise), or `nat` for rooms. **Rooms never show their candidates.**
